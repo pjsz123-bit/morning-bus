@@ -911,6 +911,14 @@ function renderNotices(view) {
   $('notice-text').textContent = open.length === 0 ? '' : open.length === 1 ? open[0].text : `${open[0].text} (알림 ${open.length}개)`;
   $('notice').dataset.kind = open.length > 0 ? open[0].kind : '';
   document.title = open.length > 0 ? `(${open.length}) ${TITLE}` : TITLE;
+  // 기차도 비교하기: 서버가 보여 주라고 할 때만 (목적지가 기차역인 실시간 길)
+  const train = view && view.train;
+  $('train').hidden = !train;
+  $('btn-train').hidden = !(train && train.button);
+  $('btn-train').disabled = false;
+  $('btn-train').textContent = train && train.button ? train.button : '';
+  setText($('train-text'), train && train.text);
+  $('train-text').className = `foot${train && train.error ? ' error-text' : ''}`;
   setText($('quiet-text'), view && view.quiet);
   $('quiet').hidden = !(view && view.quiet);
   renderNotifyRow(Boolean(view && view.card));
@@ -1150,6 +1158,11 @@ $('btn-notice-close').addEventListener('click', () => {
   renderNotices(tripView);
 });
 $('btn-notice-quiet').addEventListener('click', () => tripPost('/api/trip/quiet', { on: true }));
+$('btn-train').addEventListener('click', () => {
+  $('btn-train').disabled = true; // 두 번 눌러 검색을 두 번 쓰지 않게
+  $('btn-train').textContent = '기차 시각을 찾는 중…';
+  tripPost('/api/trip/train', {});
+});
 $('btn-quiet-off').addEventListener('click', () => tripPost('/api/trip/quiet', { on: false }));
 $('btn-notice-see').addEventListener('click', () => {
   const target = $('notice').dataset.kind === 'proposal' ? $('agent') : $('card');

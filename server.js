@@ -20,6 +20,7 @@ const rules = require('./lib/rules');
 const ruleAgent = require('./lib/rule-agent');
 const places = require('./lib/places');
 const odsay = require('./lib/odsay');
+const timetable = require('./lib/timetable');
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.PORT) || 3000;
@@ -106,6 +107,10 @@ function newTripState() {
     ruleRun: null, // 거절이 쌓여 규칙을 만들자고 묻는 Agent 실행
     quietUntil: 0, // "30분 동안 조용히": 이 시각까지는 먼저 알리지 않는다
     seen: { deadline: null, deadlineNotice: null, ended: false, endedNotice: null }, // 먼저 알릴 일이 "새로 생겼는지" 보려고 지난 상태를 기억한다
+    lastRideBy: null, // 막차를 시간표로 확인했으면 그날의 요일 이름 ("평일")
+    train: null, // [기차도 비교하기]로 만든 기차 길 { routes, at(nowMin 과 같은 눈금), from }
+    trainMessage: null, // 기차를 찾다가 난 오류 문구
+    destTrain: undefined, // 목적지가 기차역이면 그 역 { id, arrivals }. 아직 찾아보지 않았으면 undefined, 기차역이 아니면 null
     message: null,
     retryAt: 0, // 오류 뒤에 이 시각까지는 다시 부르지 않는다
     source: null,
@@ -122,6 +127,10 @@ const deps = {
   searchRoutes: odsay.searchRoutes,
   searchStations: odsay.searchStations,
   searchTrainStations: odsay.searchTrainStations,
+  // 시간표(막차, 기차). 서버를 직접 켰을 때만 진짜를 쓴다. 시험에서 이 파일을 불러올 때는 꺼 두고, 필요한 시험이 가짜를 끼운다(진짜 호출과 내 파일 읽기를 막으려고).
+  fetchTimetable: require.main === module ? odsay.fetchTimetable : null,
+  savedTimetables: require.main === module ? odsay.savedTimetables : null,
+  savedTrainStation: require.main === module ? odsay.savedTrainStation : null,
   placesFile: places.FILE,
   rulesFile: rules.FILE, // 실시간의 "내 규칙" (data/private/)
   homeFile: places.LEGACY_HOME_FILE, // 예전에 저장한 집 위치 (places.json 이 없을 때만 읽는다)
@@ -494,8 +503,10 @@ async function tripAdvance(kind, point, nowMin, clockMin, search, accuracyM = 0)
   // 심야 시간(밤 11시~새벽 4시)이 아니면 심야버스가 든 길을 뺀다.
   const night = trip.withoutNightBuses(found.routes, Math.floor(clockMin / 60));
   // 타는 시각이 밤늦은 구간에 "막차가 끊겼을 수 있음"을 붙이고, 그런 길은 뒤로 보낸다. (판단은 코드가 한다)
-  found = { ...found, routes: trip.markLastRides(night.routes, clockMin) };
-  Object.assign(st, { message: null, lastPoint: point, searches: st.searches + 1, source: found.source, usage: found.usage || st.usage, nightDropped: night.dropped, foundAtMin: clockMin });
+  // 밤늦게 타는 구간은 받아 둔 시간표(없으면 하루 8번까지 새로 받음)로 확실하게 판단한다. 시간표가 없는 구간은 어림 그대로다.
+  const tables = kind === 'live' ? await lastRideTables(st, night.routes, clockMin) : null;
+  found = { ...found, routes: withTrain(st, trip.markLastRides(night.routes, clockMin, undefined, tables ? tables.find : null), nowMin) };
+  Object.assign(st, { message: null, lastPoint: point, searches: st.searches + 1, source: found.source, usage: (tables && tables.usage) || found.usage || st.usage, nightDropped: night.dropped, foundAtMin: clockMin, lastRideBy: tables ? tables.day : null });
   st.routes = found.routes;
   st.foundNowMin = nowMin;
   if (found.routes.length === 0) {
@@ -503,6 +514,97 @@ async function tripAdvance(kind, point, nowMin, clockMin, search, accuracyM = 0)
     return;
   }
   tripEvaluate(kind); // 처음이면 기준에 가장 맞는 길을 계획으로, 아니면 기준에 맞는 후보가 있을 때만 Agent
+}
+
+// ── 막차 시간표 ──
+// 밤늦게 타는 구간의 시간표를 모은다. 받아 둔 것(7일)을 먼저 쓰고, 없는 것만 새로 받는다. 한도에 닿으면 멈추고 어림으로 둔다.
+// 돌려주는 것: { find(kind, ids) → 첫차·막차, day: 요일 이름, usage } 또는 null(쓸 시간표가 없음)
+async function lastRideTables(st, routes, clockMin) {
+  if (!deps.fetchTimetable || !deps.savedTimetables) return null;
+  const saved = deps.savedTimetables({ now: deps.now });
+  let usage = null;
+  for (const want of trip.lastRideLookups(st.plan ? [st.plan.route, ...routes] : routes, clockMin)) {
+    const key = odsay.timetableKey(want.kind, want.ids);
+    if (saved.has(key)) continue;
+    try {
+      const got = await deps.fetchTimetable(want.kind, want.ids, { now: deps.now });
+      saved.set(key, got.data);
+      usage = got.usage || usage;
+    } catch (err) {
+      if (err instanceof odsay.OdsayError && ['limit', 'auth', 'nokey'].includes(err.kind)) break; // 더 불러도 소용없다
+    }
+  }
+  if (saved.size === 0) return null;
+  const day = timetable.dayInfo(deps.now());
+  const find = (kind, ids) => (kind === 'subway'
+    ? timetable.subwayTable(saved.get(odsay.timetableKey('subway', ids)), ids.wayCode, day.type)
+    : timetable.busTable(saved.get(odsay.timetableKey('bus', ids)), ids.stopID));
+  return { find, day: day.label, usage };
+}
+
+// ── 기차도 비교하기 ──
+// 목적지가 기차역인지. 저장해 둔 기차역 검색 결과에서 찾는다(호출하지 않는다).
+function trainStation(st) {
+  if (st.destTrain === undefined) st.destTrain = (deps.savedTrainStation && st.dest && deps.savedTrainStation(st.dest)) || null;
+  return st.destTrain;
+}
+
+// [기차도 비교하기] 버튼을 보여 줄지: 실시간, 길을 찾았고, 아직 기차를 넣지 않았고, 목적지가 기차역일 때.
+function trainOffer(st) {
+  return Boolean(st.shown && st.routes && st.lastPoint && st.foundAtMin !== null && !st.train && !st.routes.some((r) => r.intercity) && trainStation(st));
+}
+
+// 기차 길을 지금 찾은 길들에 섞는다. 기차 길은 버튼을 누른 때에 만든 것이라, 그 뒤로 지난 시간만큼 줄인다.
+function withTrain(st, routes, nowMin) {
+  if (!st.train || st.train.routes.length === 0) return routes;
+  const passed = Math.max(0, Math.floor(nowMin - st.train.at));
+  const extra = st.train.routes.map((r) => {
+    if (passed === 0) return r;
+    const legs = trip.legsAfter(r, passed);
+    return r.totalMin - passed > 0 ? { ...r, totalMin: r.totalMin - passed, ...(legs ? { legs: legs.map((l) => (l.timed ? { ...l, note: '' } : l)) } : { noTimes: true }) } : null;
+  }).filter(Boolean);
+  const all = [...routes, ...extra].sort((a, b) => a.totalMin - b.totalMin);
+  return [...all.filter((r) => !r.ended), ...all.filter((r) => r.ended)];
+}
+
+// [기차도 비교하기 · 검색 2번 사용]: 기차 시각표 1번, 타는 역까지의 길 1번을 부른다(받아 둔 것이 있으면 부르지 않는다).
+// 타는 역은 목적지 역과 바로 이어지는 역 가운데 지금 위치에서 가장 가까운 역이다. 다음 기차를 기다리는 시간을 넣어 길을 만들고, 찾아 둔 길들과 함께 다시 견준다.
+// 계획은 바꾸지 않는다. 기차 길이 더 낫다면 Agent가 제안하고 사람이 승인하거나, 사람이 카드에서 직접 고른다.
+async function tripTrain() {
+  const st = state.trip.live;
+  if (st.trainBusy || !trainOffer(st)) return { status: 409, body: { ok: false, text: '지금은 기차를 비교할 수 없습니다.' } };
+  st.trainBusy = true;
+  st.trainMessage = null;
+  try {
+    const dest = trainStation(st);
+    const point = st.lastPoint;
+    const start = [...dest.arrivals].sort((a, b) => live.meters(point, a) - live.meters(point, b))[0];
+    const got = await deps.fetchTimetable('train', { startID: start.id, endID: dest.id }, { now: deps.now });
+    let usage = got.usage;
+    let heads = [null]; // 이미 타는 역에 있으면 역까지의 길이 필요 없다
+    if (live.meters(point, start) > trip.REACH_M) {
+      const head = await deps.searchRoutes({ from: point, to: { lat: start.lat, lng: start.lng } }, { gap: false }); // 사람이 버튼을 눌렀으므로 3분 쉬기를 따지지 않는다
+      usage = head.usage || usage;
+      const night = trip.withoutNightBuses(head.routes.filter((r) => !r.intercity), Math.floor(st.foundAtMin / 60));
+      heads = trip.markLastRides(night.routes, st.foundAtMin).filter((r) => !r.ended);
+      if (heads.length === 0) throw new odsay.OdsayError('none', '기차역까지 가는 대중교통 길을 찾지 못했습니다.');
+    }
+    const yeok = (n) => (n && !n.endsWith('역') ? `${n}역` : n);
+    const station = { from: yeok(start.name), to: st.dest.name, fromPoint: { lat: start.lat, lng: start.lng }, toPoint: { lat: dest.lat, lng: dest.lng } };
+    // 다른 길과 같은 눈금으로 견주려고, 길을 찾은 시각에 떠난다고 보고 계산한다.
+    const built = trip.trainRoutes(heads, timetable.trains(got.data, timetable.dayInfo(deps.now(), { shift: false })), st.foundAtMin, station);
+    st.usage = usage || st.usage;
+    st.train = { routes: built, at: st.foundNowMin, from: station.from };
+    if (built.length > 0) {
+      st.routes = withTrain(st, st.routes.filter((r) => !r.viaTrain), st.foundNowMin);
+      tripEvaluate('live');
+    }
+  } catch (err) {
+    st.trainMessage = err instanceof odsay.OdsayError ? err.message : '기차를 찾는 중에 문제가 생겼습니다.';
+  } finally {
+    st.trainBusy = false;
+  }
+  return { status: 200, body: tripView('live') };
 }
 
 function startTripAgent(kind, { current, list, margin, ruled }, nowMin, c) {
@@ -621,8 +723,8 @@ function tripView(kind) {
       headline: trip.headline(reaches ? st.dest.name : route.endName || st.dest.name, st.shown.minutes),
       // 막차가 끊겼을 수 있는 구간이 있으면 도착 시각을 믿을 수 없으므로 빼고, 대신 안내를 보여 준다.
       arrive: st.foundAtMin === null || route.ended ? '' : `${trip.clock(st.foundAtMin + st.shown.minutes)} 도착 예상`,
-      warning: route.ended ? trip.LAST_RIDE_WARNING : '',
-      caveat: ['예상', ride ? `${trip.BADGES[ride.type]} 기다리는 시간 제외` : '', reaches ? '' : '역에서 목적지까지는 들어 있지 않습니다'].filter(Boolean).join(' · '),
+      warning: trip.lastRideWarning(route),
+      caveat: ['예상', route.viaTrain ? '기차 기다리는 시간 포함' : '', ride ? `${trip.BADGES[ride.type]} 기다리는 시간 제외` : '', reaches ? '' : '역에서 목적지까지는 들어 있지 않습니다'].filter(Boolean).join(' · '),
       summary: `${route.label} · 환승 ${route.transfers}번 · 걷기 ${route.walkM}m`,
       fare: trip.fareText(route.fare, route.fareCalc), // "요금 3,400원부터", 대경선이 낀 길은 "요금 약 3,250원". 요금이 없는 길은 빈 글이고 화면은 칩을 뺀다
       fareNote: trip.fareNote(route), // 카드 아래 작은 글
@@ -639,6 +741,13 @@ function tripView(kind) {
     }
     if (st.foundAtMin !== null) out.foot.push(`${trip.clock(st.foundAtMin)}에 찾음`);
     if (kind === 'live') out.foot.push(st.origin ? '직접 고른 위치에서 찾았습니다' : `${trip.MOVE_M}m 넘게 움직이면 다시 찾습니다 (찾은 뒤 ${GAP_MIN}분은 쉽니다)`);
+  }
+  if (kind === 'live' && st.shown && st.lastRideBy) out.foot.push(`막차는 받아 둔 시간표로 확인 (${st.lastRideBy})`);
+  // 목적지가 기차역이면 기차도 견줄 수 있다. 누르기 전에는 버튼, 누른 뒤에는 결과 한 줄.
+  if (kind === 'live' && st.shown) {
+    if (st.train) out.train = { text: st.train.routes.length > 0 ? `기차 포함 · ${st.train.from}에서 타는 다음 기차를 넣어 견줬습니다` : '지금 떠나서 탈 수 있는 기차가 오늘은 없습니다' };
+    else if (trainOffer(st)) out.train = { button: '기차도 비교하기 · 검색 2번 사용' };
+    if (st.trainMessage) out.train = { ...(out.train || {}), text: st.trainMessage, error: true };
   }
   if (kind === 'live' && st.usage) out.foot.push(`오늘 남은 검색 ${Math.max(0, st.usage.limit - st.usage.count)}번`);
   if (st.message) out.message = st.message;
@@ -721,7 +830,7 @@ function resetTrip(kind) {
 // 길에 관한 것만 처음으로 돌린다. (목적지, 출발 위치, 검색 결과는 그대로)
 function clearRoute(kind) {
   const st = state.trip[kind];
-  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here, today: st.today, criteriaRun: st.criteriaRun, deadline: st.deadline, ruleRun: st.ruleRun, quietUntil: st.quietUntil };
+  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here, today: st.today, criteriaRun: st.criteriaRun, deadline: st.deadline, ruleRun: st.ruleRun, quietUntil: st.quietUntil, destTrain: st.destTrain };
   state.trip[kind] = { ...newTripState(), ...keep };
   state.agent[tripMode(kind)] = null;
 }
@@ -803,6 +912,7 @@ function setDest(kind, place, remember) {
   st.searchMessage = null;
   clearRoute(kind);
   state.trip[kind].deadline = null; // 약속 시각은 목적지를 고른 뒤에 다시 정한다
+  state.trip[kind].destTrain = undefined; // 새 목적지가 기차역인지는 다시 찾아본다
   if (remember && kind === 'live') places.addRecent(place, placeOpts());
 }
 
@@ -899,11 +1009,11 @@ function tripOptions(kind) {
     return {
       id: x.kinds[0] || 'current', kinds: x.kinds, current, fastest: first,
       label: [names, current && !first ? '지금 가는 길' : ''].filter(Boolean).join(' · '),
-      scope: first && !fastest.intercity ? '버스·지하철·전철 기준' : '', // 기차를 비교에 넣지 않은 동안
+      scope: !first ? '' : st.train && st.train.routes.length > 0 ? '기차 포함' : !fastest.intercity ? '버스·지하철·전철 기준' : '', // 기차를 비교에 넣기 전과 뒤
       title: x.route.label,
       time: trip.duration(minutes),
       arrive: st.foundAtMin === null || x.route.ended ? '' : `${trip.clock(st.foundAtMin + minutes)} 도착 예상`,
-      warning: x.route.ended ? trip.LAST_RIDE_WARNING : '',
+      warning: trip.lastRideWarning(x.route),
       diff: first ? '' : criteria.diffText(fastest, x.route, minutes),
       facts: [`환승 ${x.route.transfers}번`, `걷기 ${x.route.walkM}m`, trip.fareText(x.route.fare, x.route.fareCalc)].filter(Boolean),
       legs: trip.legCards(x.route),
@@ -1298,6 +1408,10 @@ const server = http.createServer(async (req, res) => {
       if (url.pathname === '/api/trip/choose' || url.pathname === '/api/trip/shortcut' || url.pathname === '/api/trip/position' || url.pathname === '/api/trip/home') {
         const run = { '/api/trip/choose': tripChoose, '/api/trip/shortcut': tripShortcut, '/api/trip/position': tripPosition, '/api/trip/home': saveHome }[url.pathname];
         const result = await run(body);
+        return sendJson(res, result.status, result.body);
+      }
+      if (url.pathname === '/api/trip/train') {
+        const result = await tripTrain();
         return sendJson(res, result.status, result.body);
       }
       if (url.pathname === '/api/trip/replay/practice') {

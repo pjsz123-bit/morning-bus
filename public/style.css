@@ -365,3 +365,7 @@ svg { display: block; }
 }
 /* 홈 화면에서 전체 화면으로 열었을 때: 화면의 둥근 모서리와 아래 막대에 가리지 않게 한다. */
 .app { padding-left: max(var(--s4), env(safe-area-inset-left)); padding-right: max(var(--s4), env(safe-area-inset-right)); padding-bottom: max(2.5rem, calc(env(safe-area-inset-bottom) + 1.5rem)); }
+
+/* 기차도 비교하기 */
+.train-row { display: grid; gap: var(--s2); margin-top: var(--s3); }
+.error-text { color: var(--bad, #b3261e); }

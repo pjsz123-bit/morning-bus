@@ -15,6 +15,7 @@ const app = require('../server');
 // 혹시라도 진짜 길찾기를 부르면 바로 알 수 있게 막아 둔다.
 app.deps.searchRoutes = async () => { throw new Error('시험에서 진짜 길찾기를 부르면 안 됩니다'); };
 app.deps.searchStations = async () => { throw new Error('시험에서 진짜 검색을 부르면 안 됩니다'); };
+app.deps.searchTrainStations = async () => { throw new Error('시험에서 진짜 기차역 검색을 부르면 안 됩니다'); };
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'morning-bus-test-'));
 const readLog = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
@@ -591,6 +592,7 @@ test('서버: 검색과 다른 도시', async (t) => {
     };
     app.deps.searchRoutes = async () => { throw new Error('시험에서 진짜 길찾기를 부르면 안 됩니다'); };
     app.deps.searchStations = async () => { throw new Error('시험에서 진짜 검색을 부르면 안 됩니다'); };
+    app.deps.searchTrainStations = async () => { throw new Error('시험에서 진짜 기차역 검색을 부르면 안 됩니다'); };
   };
   const STATIONS = [
     { name: '나라중앙역', kind: 'train', lat: DEST.lat, lng: DEST.lng, area: '나라시 가상동', line: '' },
@@ -691,6 +693,66 @@ test('서버: 검색과 다른 도시', async (t) => {
     const asked = fakeStations();
     assert.match((await post('/api/trip/search', { mode: 'trip', q: '가' })).body.searchMessage.text, /두 글자 이상/);
     assert.equal(asked.length, 0); // 너무 짧으면 부르지 않는다
+  });
+
+  // 가짜 기차역 검색: 부른 이름을 모으고, 정해 둔 답을 준다.
+  const fakeTrains = (answer, usage = { count: 2, limit: 25 }) => {
+    const asked = [];
+    app.deps.searchTrainStations = async (q) => {
+      asked.push(q);
+      if (answer instanceof Error) throw answer;
+      return { stations: answer, source: 'api', usage };
+    };
+    return asked;
+  };
+  const BUS_STOPS = [
+    { name: '나라역(시장)', kind: 'bus', lat: 12.001, lng: 20.001, area: '나라시 가상동', line: '' },
+    { name: '나라역 건너편', kind: 'bus', lat: 12.002, lng: 20.002, area: '나라시 가상동', line: '' },
+  ];
+  const TRAIN = { name: '나라역', kind: 'train', lat: DEST.lat, lng: DEST.lng, area: '', line: '' };
+
+  await t.test('검색: "역"으로 끝나는데 기차역·지하철역이 없으면 "역"을 뗀 이름으로 기차역을 한 번 더 찾아 맨 위에 합친다', async () => {
+    reset();
+    const asked = fakeStations(BUS_STOPS);
+    const trains = fakeTrains([TRAIN]);
+    const found = (await post('/api/trip/search', { mode: 'trip', q: '나라역' })).body;
+    assert.deepStrictEqual([asked, trains], [['나라역'], ['나라']]);
+    assert.deepStrictEqual(found.results.items.map((s) => [s.name, s.kind, s.badge, s.type]), [
+      ['나라역', '기차역', '기차역', 'train'], ['나라역(시장)', '버스 정류장', '정류장', 'bus'], ['나라역 건너편', '버스 정류장', '정류장', 'bus'],
+    ]);
+    // 검색 한 번에 두 번을 썼으므로 남은 횟수도 두 번 줄어든다.
+    assert.ok(found.foot.includes('오늘 남은 검색 23번'));
+    assert.equal(found.results.note, '기차역을 함께 찾느라 검색을 두 번 썼습니다.');
+    // 합친 목록에서 고른 기차역이 목적지가 된다.
+    assert.equal((await post('/api/trip/choose', { mode: 'trip', id: 0 })).body.dest, '나라역');
+  });
+
+  await t.test('검색: 기차역을 더 찾지 않는 경우 - "역"으로 끝나지 않을 때, 이미 지하철역이 있을 때, "역"을 떼면 한 글자일 때', async () => {
+    reset();
+    const trains = fakeTrains([TRAIN]);
+    fakeStations(BUS_STOPS);
+    await post('/api/trip/search', { mode: 'trip', q: '나라시장' });
+    fakeStations([BUS_STOPS[0], { name: '나라역', kind: 'subway', lat: 12, lng: 20, area: '', line: '가상 1호선' }]);
+    const withSubway = (await post('/api/trip/search', { mode: 'trip', q: '나라역' })).body;
+    assert.deepStrictEqual(withSubway.results.items.map((s) => s.badge), ['지하철역', '정류장']); // 지하철역이 버스 정류장보다 위
+    assert.equal(withSubway.results.note, null);
+    fakeStations(BUS_STOPS);
+    await post('/api/trip/search', { mode: 'trip', q: '가역' });
+    assert.deepStrictEqual(trains, []);
+  });
+
+  await t.test('검색: 기차역 검색이 실패하거나 한도를 넘어도 버스 정류장 결과는 그대로 보여 주고, 못 찾았다고 알린다', async () => {
+    reset();
+    fakeStations(BUS_STOPS);
+    fakeTrains(new odsay.OdsayError('api', '길찾기 API가 오류를 알렸습니다. (500 서버 내부 오류)'));
+    const failed = (await post('/api/trip/search', { mode: 'trip', q: '나라역' })).body;
+    assert.deepStrictEqual(failed.results.items.map((s) => s.name), ['나라역(시장)', '나라역 건너편']);
+    assert.match(failed.results.note, /기차역은 찾지 못했습니다/);
+    fakeTrains(new odsay.OdsayError('limit', '오늘 검색과 길찾기를 25번 써서 멈췄습니다.'));
+    assert.match((await post('/api/trip/search', { mode: 'trip', q: '나라역' })).body.results.note, /한도를 다 써서 기차역은 찾지 못했습니다/);
+    fakeTrains([]); // 기차역이 없는 이름
+    const none = (await post('/api/trip/search', { mode: 'trip', q: '나라역' })).body;
+    assert.equal(none.results.items.length, 2);
   });
 
   await t.test('실시간: 출발 위치를 직접 고르면 그곳에서 찾고 "직접 고른 위치"라고 알린다. 브라우저 위치는 쓰지 않는다', async () => {

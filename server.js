@@ -62,6 +62,7 @@ function newTripState() {
     origin: null, // 직접 고른 출발 위치 { name, lat, lng }. 없으면 브라우저 위치를 쓴다
     results: null, // 방금 검색한 결과 { target: 'dest' | 'origin', list }
     searchMessage: null,
+    searchNote: null, // 검색 결과 아래에 적을 안내
     inter: null, // 저장해 둔 기차·고속버스 구간 { routes, reaches, droppedFar, droppedMixed, at }
     foundAtMin: null, // 길을 찾은 시각 (한국 시간, 그날의 분)
     index: 0, // 재생에서 몇 번째 상황인지
@@ -87,6 +88,7 @@ const deps = {
   agentTimeoutMs: agent.TIMEOUT_MS,
   searchRoutes: odsay.searchRoutes,
   searchStations: odsay.searchStations,
+  searchTrainStations: odsay.searchTrainStations,
   placesFile: places.FILE,
   homeFile: places.LEGACY_HOME_FILE, // 예전에 저장한 집 위치 (places.json 이 없을 때만 읽는다)
   now: () => Date.now(),
@@ -258,6 +260,7 @@ function decide(body) {
 const tripMode = (kind) => (kind === 'live' ? 'trip' : 'trip-replay');
 const placeOpts = () => ({ file: deps.placesFile, legacyHomeFile: deps.homeFile });
 const kstMinOfDay = (ms) => Math.floor((ms + 9 * 3600 * 1000) / 60000) % 1440;
+const KIND_BADGES = { bus: '정류장', subway: '지하철역', train: '기차역', expressbus: '고속버스', intercitybus: '시외버스', air: '공항' }; // 검색 결과의 짧은 배지
 const KIND_LABELS = { bus: '버스 정류장', subway: '지하철역', train: '기차역', expressbus: '고속버스터미널', intercitybus: '시외버스터미널', air: '공항' };
 
 // 실시간: 지금 위치(point)에서 목적지까지의 길을 찾는다.
@@ -429,7 +432,8 @@ function tripView(kind) {
   out.origin = { manual: Boolean(st.origin), name: st.origin ? st.origin.name : null };
   out.results = st.results && {
     target: st.results.target,
-    items: st.results.list.map((s, id) => ({ id, name: s.name, kind: KIND_LABELS[s.kind] || '', area: s.area, line: s.line })),
+    items: st.results.list.map((s, id) => ({ id, name: s.name, kind: KIND_LABELS[s.kind] || '', type: KIND_LABELS[s.kind] ? s.kind : 'other', badge: KIND_BADGES[s.kind] || '기타', area: s.area, line: s.line })),
+    note: st.searchNote,
   };
   if (st.searchMessage) out.searchMessage = st.searchMessage;
 
@@ -502,6 +506,7 @@ async function tripLocate(kind, point) {
   await st.busy;
 }
 
+const isStation = (s) => s.kind === 'train' || s.kind === 'subway';
 const kindOfBody = (body) => (body && body.mode === 'trip' ? 'live' : 'replay');
 
 // 이름으로 역·정류장을 찾는다. 검색어는 기록하지 않는다. target: 'dest'(목적지) | 'origin'(출발 위치)
@@ -512,6 +517,7 @@ async function tripFind(body) {
   const target = body && body.target === 'origin' && kind === 'live' ? 'origin' : 'dest';
   st.results = null;
   st.searchMessage = null;
+  st.searchNote = null;
   if ([...q].length < 2) {
     st.searchMessage = { kind: 'empty', text: '검색어를 두 글자 이상 넣어 주세요.' };
     return tripView(kind);
@@ -524,6 +530,22 @@ async function tripFind(body) {
       const found = await deps.searchStations(q);
       list = found.stations;
       if (found.usage) st.usage = found.usage;
+      // 기차역은 "역"이 빠진 이름으로 따로 등록돼 있다. 검색어가 "역"으로 끝나는데 기차역·지하철역이 없을 때만
+      // "역"을 뗀 이름으로 기차역을 한 번 더 찾아 합친다. (이때는 검색 한 번에 두 번을 쓴다)
+      const bare = q.endsWith('역') ? q.slice(0, -1).trim() : '';
+      if ([...bare].length >= 2 && !list.some(isStation)) {
+        try {
+          const trains = await deps.searchTrainStations(bare);
+          list = [...trains.stations, ...list];
+          if (trains.usage) st.usage = trains.usage;
+          if (trains.source === 'api' && found.source === 'api') st.searchNote = '기차역을 함께 찾느라 검색을 두 번 썼습니다.';
+        } catch (err) {
+          if (err instanceof odsay.OdsayError && err.kind === 'limit') st.searchNote = '오늘 한도를 다 써서 기차역은 찾지 못했습니다.';
+          else st.searchNote = '기차역은 찾지 못했습니다. 역 앞 정류장을 고를 수 있습니다.';
+        }
+      }
+      // 기차역과 지하철역을 버스 정류장보다 위에 둔다.
+      list = [...list.filter(isStation), ...list.filter((s) => !isStation(s))];
     } catch (err) {
       st.searchMessage = { kind: 'error', text: err instanceof odsay.OdsayError ? err.message : '검색하는 중에 문제가 생겼습니다.' };
       return tripView(kind);

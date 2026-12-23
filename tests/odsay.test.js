@@ -264,3 +264,34 @@ test('다른 도시: 이어서 부르는 두 번째 호출(gap: false)은 3분 �
   const second = await odsay.searchRoutes(other, { fetchJson: fakeFetch(OK_BODY).fetchJson, files, ...OPTS, ...opts, gap: false });
   assert.equal(second.usage.count, 2);
 });
+
+// ── 기차역 이름 검색 (trainTerminals) ──
+
+const TRAIN_BODY = { result: [
+  { stationID: 1, stationName: '가상', x: 20.05, y: 10.05, haveDestinationTerminals: true, arrivalTerminals: [{ stationID: 2, stationName: '나라', x: 21, y: 11 }] },
+  { stationID: 3, stationName: '옆(가상)', x: 20.2, y: 10.1, haveDestinationTerminals: false },
+] };
+const findTrain = (name, fake, files, extra = {}) => odsay.searchTrainStations(name, { fetchJson: fake.fetchJson, files: { ...files, search: path.join(path.dirname(files.cache), 'search.json') }, key: FAKE_KEY, ...extra });
+
+test('기차역 검색: terminalName 으로 부르고, 이름에 "역"을 붙이고, 좌표는 x = 경도, y = 위도로 읽는다', async () => {
+  const fake = fakeFetch(TRAIN_BODY);
+  const found = await findTrain('가상', fake, tmpFiles());
+  assert.deepStrictEqual(found.stations, [
+    { name: '가상역', kind: 'train', lat: 10.05, lng: 20.05, area: '', line: '' },
+    { name: '옆(가상)역', kind: 'train', lat: 10.1, lng: 20.2, area: '', line: '' },
+  ]);
+  assert.match(fake.urls[0], /trainTerminals\?terminalName=%EA%B0%80%EC%83%81&apiKey=ab%2Fcd%2Bef%3D%3D$/);
+  assert.deepStrictEqual((await findTrain('없는곳', fakeFetch({ result: [] }), tmpFiles())).stations, []);
+});
+
+test('기차역 검색: 같은 이름은 저장해 둔 것을 쓰고, 이름 검색과 따로 저장하며, 한도는 함께 센다', async () => {
+  const files = tmpFiles();
+  const fake = fakeFetch(TRAIN_BODY);
+  assert.equal((await find('가상', fakeFetch(SEARCH_BODY), files)).usage.count, 1); // 같은 낱말의 이름 검색
+  assert.equal((await findTrain('가상', fake, files)).source, 'api'); // 이름 검색의 저장분을 잘못 쓰지 않는다
+  const again = await findTrain('가상', fake, files);
+  assert.deepStrictEqual([again.source, again.usage.count, fake.urls.length], ['cache', 2, 1]);
+  await assert.rejects(findTrain('다른곳', fake, files, { limit: 2 }), { kind: 'limit' });
+  await assert.rejects(findTrain('가', fake, files), { kind: 'short' });
+  await assert.rejects(findTrain('오류', fakeFetch({ error: [{ code: '-8', message: '필수 입력값 형식 및 범위 오류' }] }), files), { kind: 'api' });
+});

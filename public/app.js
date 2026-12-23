@@ -307,12 +307,16 @@ function renderTrip(view) {
   $('results').replaceChildren(...items.map((s) => {
     const b = el('button');
     b.type = 'button';
-    b.append(el('span', 'name', s.name), el('span', 'where', [s.kind, s.line, s.area].filter(Boolean).join(' · ')));
+    const text = el('span', 'result-text');
+    text.append(el('span', 'name', s.name), el('span', 'where', [s.line, s.area].filter(Boolean).join(' · ')));
+    b.append(el('span', `tag ${s.type}`, s.badge), text); // 종류를 색 배지로
     b.addEventListener('click', () => choose('/api/trip/choose', { id: s.id }));
     const li = el('li');
     li.append(b);
     return li;
   }));
+
+  setText($('search-note'), items.length > 0 && view.results.note);
 
   const r = view.replay;
   setText($('replay-step'), r ? `${r.step} · ${r.title} · 지금 ${r.clock}` : '');

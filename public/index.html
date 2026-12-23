@@ -53,6 +53,35 @@
 
       <p id="replay-step" class="step" hidden></p>
 
+      <!-- 내 기준, 오늘 사정, 약속 시각. 기준은 사람이 고르고, AI가 바꾸자고 하면 승인을 받는다 -->
+      <section id="prefs" class="prefs" hidden>
+        <div id="crit" class="seg crit" role="group" aria-label="내 기준"></div>
+        <p id="today" class="today" hidden><span id="today-text"></span> <button type="button" id="btn-revert" class="link">되돌리기</button></p>
+        <div id="situations" class="chips small" aria-label="오늘 사정"></div>
+        <form id="note-form" class="search" hidden>
+          <input type="text" id="note" placeholder="오늘 사정을 한 줄로 (60자)" aria-label="오늘 사정" autocomplete="off" maxlength="60" enterkeyhint="send">
+          <button type="submit" class="btn primary">보내기</button>
+        </form>
+        <div id="crit-ask" class="card agent" hidden>
+          <p class="agent-tag">Agent 제안 · 오늘 기준</p>
+          <p id="crit-ask-text" class="agent-reason"></p>
+          <p id="crit-ask-note" class="agent-note" hidden></p>
+          <p id="crit-ask-result" class="agent-result" hidden></p>
+          <div id="crit-ask-buttons" class="buttons" hidden>
+            <button type="button" id="btn-crit-approve" class="btn primary">승인</button>
+            <button type="button" id="btn-crit-reject" class="btn ghost">거절</button>
+          </div>
+        </div>
+        <div class="deadline-row">
+          <span class="deadline-label">몇 시까지?</span>
+          <div id="deadline" class="chips small" aria-label="약속 시각"></div>
+        </div>
+        <form id="time-form" class="search" hidden>
+          <input type="time" id="deadline-time" aria-label="도착해야 하는 시각" required>
+          <button type="submit" class="btn primary">정하기</button>
+        </form>
+      </section>
+
       <!-- 지도: 좁은 화면에서는 카드 위에, 넓은 화면(1024px 이상)에서는 오른쪽에 크게 -->
       <div id="map-panel" class="map-panel" hidden>
         <div id="map" class="map" role="img" aria-label="길을 그린 지도"></div>

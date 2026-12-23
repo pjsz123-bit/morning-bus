@@ -14,6 +14,8 @@ const ai = require('./lib/ai');
 const approval = require('./lib/approval');
 const trip = require('./lib/trip');
 const tripAgent = require('./lib/trip-agent');
+const criteria = require('./lib/criteria');
+const criteriaAgent = require('./lib/criteria-agent');
 const places = require('./lib/places');
 const odsay = require('./lib/odsay');
 
@@ -87,6 +89,13 @@ function newTripState() {
     skippedAccM: null, // 위치 오차보다 작게 움직여서 다시 찾지 않았을 때의 오차(m)
     waitText: null, // 방금 길찾기를 불러서 쉬는 중일 때의 안내
     nightDropped: 0, // 심야 시간이 아니라서 뺀 심야버스 길의 수
+    routes: null, // 마지막으로 찾은 길들. 기준이나 약속 시각을 바꾸면 새로 부르지 않고 이것으로 다시 따진다 (메모리에만 둔다)
+    foundNowMin: null, // 길을 찾은 시각 (nowMin 과 같은 눈금)
+    filtered: 0, // 더 빠르지만 기준에 맞지 않아 권하지 않은 길의 수
+    base: criteria.DEFAULT, // 내 기준 (사람이 버튼으로 고른다)
+    today: null, // 오늘만 쓰는 기준 { criterion, walkMaxM, transferMax, day }. 사람이 승인한 뒤에만 생긴다
+    criteriaRun: null, // 오늘 사정을 기준으로 바꾸는 Agent 실행
+    deadline: null, // 약속 시각 { at(nowMin 과 같은 눈금), choice, clockMin }
     message: null,
     retryAt: 0, // 오류 뒤에 이 시각까지는 다시 부르지 않는다
     source: null,
@@ -255,10 +264,12 @@ function presentAgent(run) {
 const approvalLog = () => ({ logFile: path.join(deps.outputDir, 'approvals.jsonl') });
 const modeOf = (body) => (body && Object.hasOwn(state.agent, String(body.mode)) ? body.mode : 'replay');
 
-// 제안이 끝난 실행을 찾는다. 번호가 다르거나 아직 도는 중이면 null.
+// 제안이 끝난 실행을 찾는다. 번호가 다르거나 아직 도는 중이면 null. (길·버스 제안과, 오늘 사정으로 기준을 바꾸자는 제안)
 function findRun(body) {
-  const run = state.agent[modeOf(body)];
-  return run && run.status === 'done' && run.proposal && body && run.id === body.proposalId ? run : null;
+  const mode = modeOf(body);
+  const tripKind = mode === 'trip' ? 'live' : mode === 'trip-replay' ? 'replay' : null;
+  const runs = [state.agent[mode], tripKind ? state.trip[tripKind].criteriaRun : null];
+  return runs.find((run) => run && run.status === 'done' && run.proposal && body && run.id === body.proposalId) || null;
 }
 
 // 계획을 바꾸는 유일한 곳. 승인 기록이 없으면 approval.changePlan 이 오류로 멈춘다.
@@ -298,6 +309,38 @@ function decide(body) {
 // ── 목적지까지 가는 길 ──
 
 const tripMode = (kind) => (kind === 'live' ? 'trip' : 'trip-replay');
+const kstDay = (ms) => new Date(ms + 9 * 3600 * 1000).toISOString().slice(0, 10); // 한국 시간의 날짜
+
+// 지금 쓰는 기준. 승인한 "오늘 기준"이 있으면 그것(실시간은 한국 시간 자정까지), 없으면 버튼으로 고른 내 기준.
+function activeCriteria(kind) {
+  const st = state.trip[kind];
+  if (st.today && kind === 'live' && st.today.day !== kstDay(deps.now())) st.today = null; // 날이 바뀌면 끝난다
+  return st.today || { criterion: st.base, walkMaxM: null, transferMax: null };
+}
+
+// 찾아 둔 길(st.routes)을 지금 기준과 약속 시각으로 따진다. 길찾기를 새로 부르지 않는다.
+//   처음이면 기준에 가장 맞는 길을 계획으로 삼는다. 계획이 있으면 계획은 그대로 두고, 기준에 맞는 후보가 있을 때만 Agent를 시작한다.
+function tripEvaluate(kind) {
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
+  st.filtered = 0;
+  if (!st.routes || st.routes.length === 0) return;
+  const c = activeCriteria(kind);
+  const nowMin = st.foundNowMin;
+  const deadlineAt = st.deadline ? st.deadline.at : null;
+  if (!st.plan) {
+    const best = criteria.order(st.routes, c, { departAt: nowMin, deadlineAt })[0];
+    st.plan = { route: best, setAtMin: nowMin };
+    st.shown = { minutes: best.totalMin, route: best };
+    state.agent[mode] = null;
+    return;
+  }
+  const found = criteria.candidates(st.plan, st.routes, nowMin, c, { deadlineAt });
+  st.shown = { minutes: found.current.minutes, route: found.current.route };
+  st.filtered = found.filtered;
+  if (found.list.length === 0) state.agent[mode] = null; // 기준에 맞는 후보가 없으면 Agent는 시작하지 않는다
+  else startTripAgent(kind, found, nowMin, c);
+}
 const GAP_MIN = Math.round(odsay.MIN_GAP_MS / 60000); // 길찾기 사이에 쉬는 시간(분). 화면 글에 쓴다
 // 브라우저가 알려 준 위치 오차(m). 숫자가 아니거나 0 이하면 모르는 것(0)으로 둔다.
 const accuracyOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, 100000) : 0);
@@ -394,25 +437,22 @@ async function tripAdvance(kind, point, nowMin, clockMin, search, accuracyM = 0)
   // 타는 시각이 밤늦은 구간에 "막차가 끊겼을 수 있음"을 붙이고, 그런 길은 뒤로 보낸다. (판단은 코드가 한다)
   found = { ...found, routes: trip.markLastRides(night.routes, clockMin) };
   Object.assign(st, { message: null, lastPoint: point, searches: st.searches + 1, source: found.source, usage: found.usage || st.usage, nightDropped: night.dropped, foundAtMin: clockMin });
+  st.routes = found.routes;
+  st.foundNowMin = nowMin;
   if (found.routes.length === 0) {
     st.message = { kind: 'error', text: '지금 다니는 대중교통 길을 찾지 못했습니다.' };
     return;
   }
-  const fastest = found.routes[0];
-  if (!st.plan) {
-    // 처음 계획: 가장 빨리 가는 길
-    st.plan = { route: fastest, setAtMin: nowMin };
-    st.shown = { minutes: fastest.totalMin, route: fastest };
-    state.agent[mode] = null;
-    return;
-  }
-  const found3 = trip.candidates(st.plan, found.routes, nowMin);
-  st.shown = { minutes: found3.current.minutes, route: found3.current.route };
-  if (found3.list.length === 0) state.agent[mode] = null; // 3분 이상 빠른 길이 없으면 Agent는 시작하지 않는다
-  else startTripAgent(kind, found3, nowMin);
+  tripEvaluate(kind); // 처음이면 기준에 가장 맞는 길을 계획으로, 아니면 기준에 맞는 후보가 있을 때만 Agent
 }
 
-function startTripAgent(kind, { current, list }, nowMin) {
+function startTripAgent(kind, { current, list, margin }, nowMin, c) {
+  const deadlineAt = state.trip[kind].deadline ? state.trip[kind].deadline.at : null;
+  // AI에게는 기준 이름과 코드가 계산한 여유만 글로 넘긴다.
+  const context = {
+    criteria: criteria.describe(c),
+    ...(margin ? { deadline: margin.text, onTime: list.filter((x) => nowMin + x.route.totalMin <= deadlineAt).map((x) => x.id) } : {}),
+  };
   const st = state.trip[kind];
   const mode = tripMode(kind);
   const run = {
@@ -427,7 +467,7 @@ function startTripAgent(kind, { current, list }, nowMin) {
     },
   };
   state.agent[mode] = run;
-  tripAgent.run({ current, list, mode }, {
+  tripAgent.run({ current, list, mode, context }, {
     askAi: deps.askAi,
     logFile: path.join(deps.outputDir, 'agent.jsonl'),
     timeoutMs: deps.agentTimeoutMs,
@@ -521,6 +561,13 @@ function tripView(kind) {
       fareNote: trip.fareNote(route), // 카드 아래 작은 글
       legs: trip.legCards(route),
     };
+    // 약속 시각: 여유는 코드가 계산한다. ("19:00까지 · 빠듯함")
+    const spare = st.deadline ? criteria.margin(st.deadline.at, st.foundNowMin + st.shown.minutes) : null;
+    if (spare) {
+      out.card.deadline = { status: spare.status, text: `${trip.clock(st.deadline.clockMin)}까지 · ${spare.text}` };
+      const noneOnTime = (st.routes || []).every((r) => st.foundNowMin + r.totalMin > st.deadline.at);
+      if (spare.status === 'late' && noneOnTime) out.notes.push(`어떤 길로도 ${trip.clock(st.deadline.clockMin)}까지 도착하지 못합니다. 가장 덜 늦는 길입니다. ${-spare.spareMin}분 늦습니다.`);
+    }
     if (st.foundAtMin !== null) out.foot.push(`${trip.clock(st.foundAtMin)}에 찾음`);
     if (kind === 'live') out.foot.push(st.origin ? '직접 고른 위치에서 찾았습니다' : `${trip.MOVE_M}m 넘게 움직이면 다시 찾습니다 (찾은 뒤 ${GAP_MIN}분은 쉽니다)`);
   }
@@ -538,6 +585,7 @@ function tripView(kind) {
       : `지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직였습니다. ${trip.MOVE_M}m를 넘지 않아 다시 찾지 않았습니다.`);
   }
   if (st.waitText && waitSec > 0) out.notes.push(`${trip.MOVE_M}m 넘게 움직였지만 ${st.waitText} (길찾기 사이에 ${GAP_MIN}분을 쉽니다)`);
+  if (st.shown && st.filtered > 0) out.notes.push(`더 빠른 길 ${st.filtered}개가 있지만 "${criteria.describe(activeCriteria(kind))}" 기준에 맞지 않아 권하지 않았습니다.`);
   if (st.nightDropped > 0) out.notes.push(`심야버스 길 ${st.nightDropped}개는 뺐습니다`);
   if (st.shown && st.shown.route.intercity && st.inter) {
     if (st.inter.droppedFar > 0) out.notes.push(`도착역이 목적지에서 먼 길 ${st.inter.droppedFar}개는 뺐습니다`);
@@ -547,6 +595,24 @@ function tripView(kind) {
   if (st.source === 'sample') out.notes.push('만드는 동안 쓰는 저장된 응답입니다. 지금 위치에서 찾은 길이 아닙니다.');
   const run = state.agent[mode];
   if (run) out.agent = presentTripAgent(run);
+  // 내 기준, 오늘 사정, 약속 시각 (목적지를 고른 뒤에 보여 준다)
+  if (st.dest) {
+    const active = activeCriteria(kind);
+    const ask = st.criteriaRun;
+    out.prefs = {
+      criterion: st.base,
+      options: criteria.KEYS.map((key) => ({ key, label: criteria.LABELS[key] })),
+      today: st.today ? `오늘 기준: ${criteria.describe(active)}` : '',
+      situations: criteria.SITUATIONS,
+      noteMax: criteria.NUM.noteMax,
+      ask: ask && {
+        id: ask.id, status: ask.status, decision: ask.decision, failure: ask.failure,
+        seconds: ask.totalMs === null ? null : Math.round(ask.totalMs / 100) / 10,
+        text: ask.proposal ? `이렇게 이해했어요: ${criteria.describe(ask.proposal)}. 오늘만 이 기준으로 찾을까요?` : '',
+      },
+      deadline: { choice: st.deadline ? st.deadline.choice : 'none', clock: st.deadline ? `${trip.clock(st.deadline.clockMin)}까지` : '' },
+    };
+  }
   const map = tripMap(kind);
   if (map) out.map = map;
   return out;
@@ -571,7 +637,7 @@ function resetTrip(kind) {
 // 길에 관한 것만 처음으로 돌린다. (목적지, 출발 위치, 검색 결과는 그대로)
 function clearRoute(kind) {
   const st = state.trip[kind];
-  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here };
+  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here, base: st.base, today: st.today, criteriaRun: st.criteriaRun, deadline: st.deadline };
   state.trip[kind] = { ...newTripState(), ...keep };
   state.agent[tripMode(kind)] = null;
 }
@@ -652,6 +718,7 @@ function setDest(kind, place, remember) {
   st.results = null;
   st.searchMessage = null;
   clearRoute(kind);
+  state.trip[kind].deadline = null; // 약속 시각은 목적지를 고른 뒤에 다시 정한다
   if (remember && kind === 'live') places.addRecent(place, placeOpts());
 }
 
@@ -694,6 +761,86 @@ async function tripPosition(body) {
   if (!trip.validPoint(point)) return { status: 400, body: { ok: false, text: '위치 값이 올바르지 않습니다.' } };
   await tripLocate('live', point, accuracyOf(body && body.accuracy));
   return { status: 200, body: tripView('live') };
+}
+
+// ── 내 기준, 오늘 사정, 약속 시각 ──
+
+// 내 기준 버튼: 사람이 직접 고르는 것이라 승인이 필요 없다. 오늘만 쓰던 기준이 있으면 끝낸다.
+function setCriterion(body) {
+  const kind = kindOfBody(body);
+  const st = state.trip[kind];
+  if (!criteria.isKey(body && body.criterion)) return { status: 400, body: { ok: false, text: '고를 수 없는 기준입니다.' } };
+  Object.assign(st, { base: body.criterion, today: null, criteriaRun: null });
+  tripEvaluate(kind);
+  return { status: 200, body: tripView(kind) };
+}
+
+// [되돌리기]: 오늘만 쓰던 기준을 끝내고 내 기준으로 돌아간다.
+function revertCriteria(body) {
+  const kind = kindOfBody(body);
+  Object.assign(state.trip[kind], { today: null, criteriaRun: null });
+  tripEvaluate(kind);
+  return { status: 200, body: tripView(kind) };
+}
+
+// 오늘 사정 한 줄: AI가 기준으로 바꿔 제안한다. 여기서는 기준을 바꾸지 않는다. 승인한 뒤 changePlan 을 거쳐서만 바뀐다.
+// 사정 글은 메모리에도 남기지 않고 AI에게만 보낸다. 기록에는 글자 수만 남는다.
+function tellSituation(body) {
+  const kind = kindOfBody(body);
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
+  const note = typeof (body && body.note) === 'string' ? criteriaAgent.cleanNote(body.note) : '';
+  if (!note) return { status: 400, body: { ok: false, text: '오늘 사정을 한 줄로 적어 주세요.' } };
+  const run = {
+    id: crypto.randomUUID(), kind: 'criteria', mode, status: 'running', proposal: null, failure: null, decision: null, totalMs: null,
+    from: { criteria: criteria.describe(activeCriteria(kind)) },
+    to: null,
+    apply: () => {
+      st.today = { ...run.proposal, day: kstDay(deps.now()) };
+      tripEvaluate(kind);
+    },
+  };
+  st.criteriaRun = run;
+  criteriaAgent.run({ note, mode }, {
+    askAi: deps.askAi,
+    logFile: path.join(deps.outputDir, 'agent.jsonl'),
+    timeoutMs: deps.agentTimeoutMs,
+    runId: run.id,
+  }).then((result) => {
+    run.proposal = result.proposal;
+    run.failure = result.failure;
+    run.totalMs = result.totalMs;
+    if (result.proposal) run.to = { criteria: criteria.describe(result.proposal) };
+  }, () => {
+    run.failure = 'Agent를 실행하지 못했습니다';
+  }).finally(() => {
+    run.status = 'done';
+  });
+  return { status: 200, body: tripView(kind) };
+}
+
+// "몇 시까지?": 상관없음 / 30분 뒤 / 1시간 뒤 / 시각 고르기("HH:MM"). 여유는 코드가 계산한다.
+const DEADLINE_AFTER = { in30: 30, in60: 60 };
+function setDeadline(body) {
+  const kind = kindOfBody(body);
+  const st = state.trip[kind];
+  if (!st.dest) return { status: 400, body: { ok: false, text: '목적지를 먼저 골라 주세요.' } };
+  // 지금 시각: 재생은 그 상황의 가상 시각, 실시간은 진짜 시각
+  const nowMs = deps.now();
+  const replayNow = kind === 'replay' ? plan.toMin(replayTrip.frames[st.index].now) : null;
+  const nowMin = kind === 'replay' ? replayNow : nowMs / 60000;
+  const clockNow = kind === 'replay' ? replayNow : kstMinOfDay(nowMs);
+  const choice = body && body.choice;
+  let after = null;
+  if (choice === 'none') st.deadline = null;
+  else if (Object.hasOwn(DEADLINE_AFTER, String(choice))) after = DEADLINE_AFTER[choice];
+  else if (choice === 'at' && typeof body.time === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(body.time)) {
+    const [h, m] = body.time.split(':').map(Number);
+    after = (h * 60 + m - clockNow + 1440) % 1440; // 이미 지난 시각이면 내일의 그 시각
+  } else return { status: 400, body: { ok: false, text: '고를 수 없는 시각입니다.' } };
+  if (after !== null) st.deadline = { at: Math.floor(nowMin) + after, choice, clockMin: (clockNow + after) % 1440 };
+  tripEvaluate(kind);
+  return { status: 200, body: tripView(kind) };
 }
 
 // "지금 위치를 집으로 저장": data/private/ 에만 저장한다.
@@ -923,6 +1070,11 @@ const server = http.createServer(async (req, res) => {
         const result = await run(body);
         return sendJson(res, result.status, result.body);
       }
+      const prefs = { '/api/trip/criteria': setCriterion, '/api/trip/criteria/revert': revertCriteria, '/api/trip/situation': tellSituation, '/api/trip/deadline': setDeadline }[url.pathname];
+      if (prefs) {
+        const result = prefs(body);
+        return sendJson(res, result.status, result.body);
+      }
       if (url.pathname === '/api/trip/origin/clear') { // 직접 고른 위치를 지우고 다시 브라우저 위치를 쓴다
         const kind = kindOfBody(body);
         state.trip[kind].origin = null;
@@ -937,9 +1089,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/trip/reset') { // 목적지를 지우고 검색 화면으로
         const kind = kindOfBody(body);
-        const { origin, usage, here } = state.trip[kind];
+        const { origin, usage, here, base, today } = state.trip[kind]; // 기준은 목적지를 바꿔도 그대로 둔다
         resetTrip(kind);
-        Object.assign(state.trip[kind], { origin, usage, here });
+        Object.assign(state.trip[kind], { origin, usage, here, base, today });
         return sendJson(res, 200, tripView(kind));
       }
       if (url.pathname === '/api/decision') {
@@ -981,4 +1133,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, state, deps, HOST, syncAgent, resetTrip };
+module.exports = { server, state, deps, HOST, syncAgent, resetTrip, activeCriteria };

@@ -23,6 +23,9 @@ let phase = ''; // 지금 기다리는 것: 'locate'(브라우저 위치) | 'ser
 let watchdog = null; // 로딩이 20초를 넘는지 보는 시계
 let stuck = false; // 20초를 넘겼다
 let stuckWhy = ''; // 20초를 넘긴 그때 무엇을 기다리고 있었는지
+let noteOpen = false; // "직접 쓰기"를 눌러 사정을 적는 칸이 열려 있다
+let timeOpen = false; // "시각 고르기"를 눌러 시각을 넣는 칸이 열려 있다
+let critAskId = null; // 승인/거절할 수 있는 "오늘 기준" 제안의 번호
 
 const LOADING_MAX_MS = 20000; // 어떤 경우에도 로딩은 이보다 길지 않게
 const LOCATE_MAX_MS = 12000; // 브라우저 위치를 기다리는 시간 (위치 허용 창이 떠 있는 동안도 센다)
@@ -185,6 +188,9 @@ function timelineRows(legs, startName, startMin, endName, endClock) {
   rows.push(tlRow(`tl-end finish${joined ? ` joined ${joined}` : ''}`, endClock, el('span', 'tl-name', endName), true));
   return rows;
 }
+
+// 빨라지는 시간을 글로: 7 → "7분 빠름", 0 → "시간 같음", -3 → "3분 느림" (기준에 맞으면 느린 길도 후보가 된다)
+const gainText = (g) => (g > 0 ? `${g}분 빠름` : g === 0 ? '시간 같음' : `${-g}분 느림`);
 
 // Agent 카드의 견주기 한 줄. row: { tag, label, parts, exact, minutes, time, meta, gain, pick }
 function compareRow(row, longest) {
@@ -509,7 +515,7 @@ function tripCompare(view, candidates, proposed) {
     minutes: c.minutes,
     time: c.time,
     meta: [`환승 ${c.transfers}번`, `걷기 ${c.walkM}m`, c.fare, c.fareDiff && c.fareDiff !== '요금 같음' ? `(${c.fareDiff})` : ''].filter(Boolean).join(' · ').replace(' · (', ' ('),
-    gain: `${c.gainMin}분 빠름`,
+    gain: gainText(c.gainMin),
     pick: proposed,
   }));
   return rows;
@@ -522,14 +528,14 @@ function tripAgentCard(a, view) {
   const keep = a.keep;
   // 승인한 뒤에는 화면의 길이 이미 바뀐 길이라서 견주지 않는다.
   const compare = a.decision === 'approved' ? [] : tripCompare(view, p ? [p] : a.candidates, Boolean(p));
-  const candidates = compare.length > 0 ? [] : a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${c.gainMin}분 빠름) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m${c.fare ? ` · ${c.fare}` : ''}`);
+  const candidates = compare.length > 0 ? [] : a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${gainText(c.gainMin)}) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m${c.fare ? ` · ${c.fare}` : ''}`);
   const rejected = ((p || keep || {}).rejected || []).map((r) => `"${r.label}"을 고르지 않은 이유: ${r.reason}`);
   const card = { id: a.id, running, compare, canDecide: false, approveText: '이 길로 바꾸기', rejectText: '그대로 가기', reason: '', note: '', result: '', details: [] };
   if (running) {
     card.title = 'Agent가 더 빠른 길을 견주고 있어요…';
     card.details = candidates;
   } else if (p) {
-    card.title = `"${p.label}" 길로 바꾸면 ${p.gainMin}분 빨라요`;
+    card.title = p.gainMin > 0 ? `"${p.label}" 길로 바꾸면 ${p.gainMin}분 빨라요` : `"${p.label}" 길이 기준에 더 맞아요 (${gainText(p.gainMin)})`;
     card.reason = p.reason;
     card.note = p.byAi ? '' : `AI 제안 없음 · 코드가 고른 가장 빠른 후보입니다. (${a.failure})`;
     card.details = [...(compare.length > 0 ? [] : [`${p.time} 예상 · 환승 ${p.transfers}번 · 걷기 ${p.walkM}m${p.fare ? ` · ${p.fare}` : ''}`]), ...rejected, `Agent가 걸린 시간 ${a.seconds}초`];
@@ -657,6 +663,7 @@ function renderTrip(view) {
     setText($('fare-note'), card.fareNote);
     $('card-chips').replaceChildren(
       ...(parts.place !== view.dest ? [el('span', 'fact soft', `${parts.place}까지의 시간`)] : []),
+      ...(card.deadline ? [el('span', `fact${card.deadline.status === 'late' ? ' late' : card.deadline.status === 'tight' ? ' soft' : ''}`, card.deadline.text)] : []),
       ...parts.facts.map((text) => el('span', 'fact', text)),
       ...missing.map((text) => el('span', 'fact soft', text)),
     );
@@ -681,6 +688,8 @@ function renderTrip(view) {
   $('notes').replaceChildren(...(card ? view.notes || [] : []).map((text) => el('p', '', text)));
   setText($('foot'), (view.foot || []).join(' · '));
 
+  renderPrefs(view, items.length > 0 || picking);
+
   const save = $('btn-save-home');
   save.hidden = !live || Boolean(view.dest) || picking || items.length > 0;
   if (!saveArmed) save.textContent = shortcuts.home ? '집 위치 다시 저장' : '지금 위치를 집으로 저장';
@@ -688,6 +697,97 @@ function renderTrip(view) {
   const next = $('btn-next');
   next.hidden = live || !view.dest || !r;
   next.textContent = r && r.isLast ? '처음부터 다시' : '다음 상황';
+}
+
+// ── 내 기준, 오늘 사정, 약속 시각 ──
+// 고르면 서버에 보내고, 서버가 다시 따진 화면을 그린다. 기준을 실제로 바꾸는 것은 서버다.
+function pressable(text, pressed, onClick) {
+  const b = chip(text, '', onClick);
+  b.setAttribute('aria-pressed', String(Boolean(pressed)));
+  return b;
+}
+
+function renderPrefs(view, hide) {
+  const p = view.prefs;
+  $('prefs').hidden = !p || hide;
+  critAskId = null;
+  if (!p || hide) return;
+  // 내 기준: 네 개 중 하나
+  $('crit').replaceChildren(...p.options.map((o) => {
+    const b = el('button', '', o.label);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(o.key === p.criterion && !p.today));
+    b.addEventListener('click', () => tripPost('/api/trip/criteria', { criterion: o.key }));
+    return b;
+  }));
+  // 오늘만 쓰는 기준 배지와 [되돌리기]
+  $('today').hidden = !p.today;
+  $('today-text').textContent = p.today || '';
+  // 오늘 사정: 버튼 네 개와 직접 쓰기
+  const tell = (note) => {
+    noteOpen = false;
+    tripPost('/api/trip/situation', { note });
+  };
+  $('situations').replaceChildren(
+    ...p.situations.map((text) => pressable(text, false, () => tell(text))),
+    pressable('직접 쓰기', noteOpen, () => {
+      noteOpen = !noteOpen;
+      renderPrefs(view, hide);
+      if (noteOpen) $('note').focus();
+    }),
+  );
+  $('note-form').hidden = !noteOpen;
+  $('note').maxLength = p.noteMax;
+  // AI가 이해한 기준: 승인해야 바뀐다
+  const ask = p.ask;
+  $('crit-ask').hidden = !ask || ask.decision === 'approved'; // 승인한 뒤에는 위의 "오늘 기준" 배지가 대신 알려 준다
+  if (ask && ask.decision !== 'approved') {
+    const running = ask.status === 'running';
+    setText($('crit-ask-text'), running ? 'Agent가 오늘 사정을 기준으로 바꾸고 있어요…' : ask.text || '오늘 사정을 기준으로 바꾸지 못했습니다. 기준은 그대로입니다.');
+    setText($('crit-ask-note'), !running && ask.failure ? `(${ask.failure})` : '');
+    setText($('crit-ask-result'), ask.decision === 'approved' ? '승인했어요. 오늘은 이 기준으로 찾습니다.' : ask.decision === 'rejected' ? '거절했어요. 기준은 바뀌지 않았습니다.' : '');
+    const canDecide = !running && Boolean(ask.text) && !ask.decision;
+    $('crit-ask-buttons').hidden = !canDecide;
+    $('btn-crit-approve').disabled = deciding;
+    $('btn-crit-reject').disabled = deciding;
+    if (canDecide) critAskId = ask.id;
+    if (running) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(loadTrip, AGENT_POLL_MS);
+    }
+  }
+  // 몇 시까지?
+  const d = p.deadline;
+  const pick = (choice) => {
+    timeOpen = false;
+    tripPost('/api/trip/deadline', { choice });
+  };
+  $('deadline').replaceChildren(
+    pressable('상관없음', d.choice === 'none' && !timeOpen, () => pick('none')),
+    pressable('30분 뒤', d.choice === 'in30', () => pick('in30')),
+    pressable('1시간 뒤', d.choice === 'in60', () => pick('in60')),
+    pressable(d.choice === 'at' ? d.clock : '시각 고르기', d.choice === 'at' || timeOpen, () => {
+      timeOpen = !timeOpen;
+      renderPrefs(view, hide);
+      if (timeOpen) $('deadline-time').focus();
+    }),
+  );
+  $('time-form').hidden = !timeOpen;
+}
+
+// "오늘 기준" 제안을 승인하거나 거절한다. 기록과 확인은 서버가 한다(길 제안과 같은 승인 코드).
+async function decideCriteria(decision) {
+  if (deciding || !critAskId) return;
+  deciding = true;
+  $('btn-crit-approve').disabled = true;
+  $('btn-crit-reject').disabled = true;
+  try {
+    await request('/api/decision', { mode: tripMode(), proposalId: critAskId, decision });
+  } catch {
+    // 보내지 못하면 다시 불러올 때 버튼이 그대로 나온다.
+  }
+  deciding = false;
+  loadTrip();
 }
 
 // ── 지도 ──
@@ -868,6 +968,24 @@ $('btn-origin-cancel').addEventListener('click', () => {
   searchTarget = 'dest';
   $('q').value = '';
   if (tripView) renderTrip({ ...tripView, results: null, searchMessage: null });
+});
+$('btn-revert').addEventListener('click', () => tripPost('/api/trip/criteria/revert', {}));
+$('btn-crit-approve').addEventListener('click', () => decideCriteria('approved'));
+$('btn-crit-reject').addEventListener('click', () => decideCriteria('rejected'));
+$('note-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const note = $('note').value.trim();
+  if (!note) return;
+  $('note').value = '';
+  noteOpen = false;
+  tripPost('/api/trip/situation', { note });
+});
+$('time-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const time = $('deadline-time').value;
+  if (!time) return;
+  timeOpen = false;
+  tripPost('/api/trip/deadline', { choice: 'at', time });
 });
 $('btn-next').addEventListener('click', async () => {
   if (screen === 'trip') {

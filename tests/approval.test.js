@@ -167,6 +167,15 @@ test('서버', async (t) => {
     assert.equal((await get()).headline, '8:22에 나가세요 · 202번 · 강의실 8:55 도착 예상');
   });
 
+  await t.test('이상한 값: 걷는 시간에 고를 수 없는 값을 보내면 받지 않는다', async () => {
+    // 모두 값 검사에서 걸러지므로 내 경로 설정 파일은 읽지도 쓰지도 않는다.
+    for (const bad of [{ field: 'walkToStopMin', minutes: 7 }, { field: 'walkToStopMin', minutes: '5' }, { field: 'walkToClassMin', minutes: -3 }, { field: 'marginMin', minutes: 5 }, { field: 'arriveBy', minutes: 10 }, {}]) {
+      const res = await post('/api/settings', bad);
+      assert.equal(res.status, 400);
+      assert.deepStrictEqual(res.body, { ok: false, text: '고를 수 없는 값입니다.' });
+    }
+  });
+
   await t.test('AI가 "불가"인 버스를 제안하면 받지 않고 코드가 고른 버스를 보여 준다', async () => {
     reset([{ action: '제안', routeNo: '101', reason: '원래 타던 버스라서' }]);
     const view = await untilProposal();

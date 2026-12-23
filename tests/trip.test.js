@@ -488,6 +488,34 @@ test('서버', async (t) => {
     assert.equal(near.body.headline, undefined);
   });
 
+  await t.test('실시간: 길이 없으면 "길을 찾지 못했습니다"라고 알리고, 제자리에서는 다시 부르지 않으며, 더 움직이면 다시 찾는다', async () => {
+    reset();
+    const calls = fakeSearch([new odsay.OdsayError('none', '여기서 목적지까지 가는 대중교통 길을 찾지 못했습니다.'), [route('버스 1번', 40)]]);
+    await goHome();
+    const none = await post('/api/trip/position', at(0));
+    assert.equal(none.body.message.kind, 'error');
+    assert.equal(none.body.message.text, '여기서 목적지까지 가는 대중교통 길을 찾지 못했습니다.'); // API 오류와 달리 "5분 뒤에 다시"가 붙지 않는다
+    assert.equal(none.body.card, undefined);
+    await post('/api/trip/position', at(100));
+    assert.equal(calls.length, 1); // 300m를 넘지 않으면 한도를 쓰지 않는다
+    const moved = await post('/api/trip/position', at(400));
+    assert.equal(calls.length, 2);
+    assert.deepStrictEqual([moved.body.headline, moved.body.message], ['집까지 40분 · 버스 1번', undefined]);
+  });
+
+  await t.test('실시간: 낮에 심야버스 길만 나오면 그 길을 보여 주지 않고 길이 없다고 알린다', async () => {
+    reset();
+    clock = Date.parse('2026-12-23T14:00:00+09:00');
+    const nightOnly = { ...route('버스 N75번', 30), legs: [{ type: 'bus', min: 30, distanceM: 4000, line: '버스 N75번', lanes: ['N75'], from: '', to: '', stops: 5 }] };
+    fakeSearch([[nightOnly]]);
+    await goHome();
+    const view = await post('/api/trip/position', at(0));
+    assert.deepStrictEqual([view.body.message.kind, view.body.message.text], ['error', '지금 다니는 대중교통 길을 찾지 못했습니다.']);
+    assert.equal(view.body.card, undefined);
+    assert.equal(aiCalls.length, 0);
+    clock = Date.parse('2026-12-23T19:00:00+09:00');
+  });
+
   await t.test('실시간 등교: 같은 버스로는 Agent가 한 번만 돌고, 5분 안에는 다른 버스로도 돌지 않는다', async () => {
     reset([{ action: '제안', routeNo: '202', reason: '제시간에 가서' }]);
     const snapshot = agent.replaySnapshot(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'data', 'replay.json'), 'utf8')), 1);

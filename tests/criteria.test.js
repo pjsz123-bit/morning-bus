@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const criteria = require('../lib/criteria');
+const trip = require('../lib/trip');
 const criteriaAgent = require('../lib/criteria-agent');
 const tripAgent = require('../lib/trip-agent');
 const app = require('../server');
@@ -83,6 +84,55 @@ test('길 순서: 기준에 따라 맨 앞의 길이 달라지고, 한도를 넘
   assert.equal(first('fast', { transferMax: 1 }), '걷기 290m, 2분 빠름, 비쌈');
   assert.equal(first('fast', {}, [{ ...A, ended: true }, CUR]), '지금 길');
   assert.equal(JSON.stringify(ALL), JSON.stringify([CUR, A, B, C, D, E])); // 받은 목록은 고치지 않는다
+});
+
+// ── 길 종류와 차이 (코드만) ──
+
+test('길 종류: 맨 앞은 언제나 가장 빠른 길이고, 같은 길이 여러 종류면 하나로 합친다', () => {
+  const kinds = (routes) => criteria.highlights(routes).map((x) => [x.route.label, x.kinds]);
+  assert.deepStrictEqual(kinds(ALL), [
+    ['빠르지만 환승 2번', ['fast']],
+    ['환승 없지만 4분 느림', ['fare', 'transfers']], // 1,500원 가운데 빠른 길이고 환승도 가장 적다
+    ['걷기 250m, 3분 느림, 요금 모름', ['walk']],
+  ]);
+  // 가장 빠른 길이 값이 같으면 그 종류도 겸한다 (칩을 따로 만들지 않는다).
+  const fast = route('빠르고 쌈', 20, 1, 400, 1500);
+  const slow = route('느리고 값은 같음', 30, 0, 400, 1500);
+  assert.deepStrictEqual(kinds([slow, fast]), [['빠르고 쌈', ['fast', 'fare', 'walk']], ['느리고 값은 같음', ['transfers']]]);
+  // 요금을 아는 길이 없으면 "가장 싼 길"은 없다. 막차가 끊겼을 수 있는 길은 다른 길이 있으면 고르지 않는다.
+  assert.equal(criteria.bestOf([route('요금 모름', 20, 0, 100, null)], 'fare'), null);
+  assert.equal(criteria.bestOf([{ ...fast, ended: true }, slow], 'fast').label, '느리고 값은 같음');
+  assert.equal(criteria.bestOf([{ ...fast, ended: true }], 'fast').label, '빠르고 쌈');
+  assert.deepStrictEqual(kinds([]), []);
+});
+
+test('가장 빠른 길과의 차이는 코드가 계산한다. 계산한 어림 요금이 끼면 차이에도 "약"을 붙이고, 같은 것은 적지 않는다', () => {
+  const fastest = route('가장 빠름', 85, 2, 400, 3250, { fareCalc: true });
+  const cheap = route('버스만', 110, 1, 400, 1500);
+  assert.equal(criteria.diffText(fastest, cheap), '25분 더 걸림 · 약 1,750원 쌈 · 환승 1번 적음');
+  assert.equal(criteria.diffText(A, B), '9분 더 걸림 · 150원 쌈 · 환승 2번 적음 · 걷기 200m 많음'); // 둘 다 길찾기 값이면 "약"이 없다
+  assert.equal(criteria.diffText(A, D), '8분 더 걸림 · 환승 1번 적음 · 걷기 150m 적음'); // 요금을 모르면 요금은 적지 않는다
+  assert.equal(criteria.diffText(A, CUR, 27), '2분 더 걸림 · 환승 1번 적음 · 걷기 100m 많음'); // 지금 가는 길은 남은 시간으로 견준다
+  assert.equal(criteria.diffText(A, A), '');
+});
+
+test('지난 시간만큼 앞 구간을 덜어 낸다. 계산할 수 없으면 null이고 화면은 구간 시각을 숨긴다', () => {
+    const legs = [{ type: 'walk', min: 6, distanceM: 400 }, { type: 'bus', line: '버스 7번', min: 38, stops: 20 }, { type: 'walk', min: 4, distanceM: 250 }];
+    const r = { totalMin: 48, legs };
+    const mins = (passed) => trip.legsAfter(r, passed).map((l) => [l.type, l.min]);
+    assert.deepStrictEqual(mins(0), [['walk', 6], ['bus', 38], ['walk', 4]]);
+    assert.deepStrictEqual(trip.legsAfter(r, 3)[0], { type: 'walk', min: 3, distanceM: 200 }); // 걷는 중: 거리도 남은 만큼
+    assert.deepStrictEqual(mins(6), [['bus', 38], ['walk', 4]]);
+    assert.deepStrictEqual(trip.legsAfter(r, 20), [{ type: 'bus', line: '버스 7번', min: 24, stops: 0 }, legs[2]]); // 타는 중: 남은 정거장 수는 모른다
+    for (const passed of [0, 3, 6, 20, 47]) assert.equal(trip.legsAfter(r, passed).reduce((sum, l) => sum + l.min, 0), 48 - passed);
+    assert.equal(trip.legsAfter(r, 48), null);
+    assert.equal(trip.legsAfter({ totalMin: 50, legs }, 5), null); // 구간 시간의 합이 걸리는 시간과 다르다(기다리는 시간이 낀 길)
+    assert.equal(trip.legsAfter({ totalMin: 10, legs: [{ type: 'bus', min: undefined }] }, 5), null);
+    // remaining: 계산할 수 없는 길에는 noTimes 를 붙이고, 걸리는 시간·환승·걷기는 건드리지 않는다.
+    const plan = { route: { label: '기다림이 낀 길', totalMin: 50, transfers: 1, walkM: 650, legs }, setAtMin: 600 };
+    const left = trip.remaining(plan, [], 610);
+    assert.deepStrictEqual([left.minutes, left.route.noTimes, left.route.totalMin, left.route.walkM, left.route.legs], [40, true, 50, 650, legs]);
+    assert.equal(trip.remaining({ route: r, setAtMin: 600 }, [], 620).route.noTimes, undefined);
 });
 
 // ── 약속 시각 (코드만) ──
@@ -228,52 +278,123 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
   const BAGS = { criterion: 'walk', walkMaxM: 300, transferMax: 1 };
   const BAGS_TEXT = '걷기 적게 · 걷기 300m 이하 · 환승 1번 이하';
 
-  await t.test('재생: 목적지를 고르면 기준 버튼 네 개가 나오고 기본은 빠르게다. 고를 수 없는 기준은 받지 않는다', async () => {
+  await t.test('재생: 맨 위 카드는 가장 빠른 길이고, 그 아래에 바로가기 칩과 다른 길 카드가 나온다. "빠르게" 버튼은 없다', async () => {
     reset();
-    assert.equal((await state(R)).prefs, undefined); // 목적지를 고르기 전에는 없다
+    assert.equal((await state(R)).options, undefined); // 길이 나오기 전에는 없다
     const first = await startReplay();
-    assert.deepStrictEqual(first.prefs.options.map((o) => o.label), ['빠르게', '환승 적게', '걷기 적게', '요금 싸게']);
-    assert.deepStrictEqual([first.prefs.criterion, first.prefs.today, first.prefs.ask, first.prefs.deadline.choice], ['fast', '', null, 'none']);
-    assert.deepStrictEqual(first.prefs.situations, ['짐이 많아요', '비가 와요', '급해요', '다리가 아파요']);
-    assert.equal((await post('/api/trip/criteria', { mode: R, criterion: 'cheapest' })).status, 400);
-    assert.equal((await post('/api/trip/criteria', { mode: R, criterion: 'transfers' })).body.prefs.criterion, 'transfers');
+    const [top, other] = first.options.cards;
+    assert.equal(first.options.cards.length, 2);
+    assert.deepStrictEqual([top.label, top.scope, top.current, top.fastest, top.diff, top.time], ['가장 빠른 길', '버스·지하철·전철 기준', true, true, '', '42분']);
+    // 버스 700번은 가장 싸고, 환승이 가장 적고, 가장 덜 걷는다: 카드 하나로 합치고 칩은 종류마다 만든다.
+    assert.deepStrictEqual([other.label, other.title, other.kinds, other.current], ['가장 싼 길 · 환승 적은 길 · 덜 걷는 길', '버스 700번', ['fare', 'transfers', 'walk'], false]);
+    assert.equal(other.diff, '6분 더 걸림 · 150원 쌈 · 환승 1번 적음 · 걷기 150m 적음');
+    assert.deepStrictEqual([other.time, other.arrive, other.facts], ['48분', '18:48 도착 예상', ['환승 0번', '걷기 650m', '요금 1,500원부터']]);
+    assert.deepStrictEqual(first.options.chips.map((c) => [c.text, c.target]), [['가장 싼 길 · 1,500원부터', 'fare'], ['환승 적은 길 · 0번', 'fare'], ['덜 걷는 길 · 650m', 'fare']]);
+    assert.equal(first.options.criterion, '');
+    assert.deepStrictEqual(Object.keys(first.prefs), ['today', 'situations', 'noteMax', 'ask', 'deadline']); // 기준 버튼은 없다
+    for (const bad of ['cheapest', '', null, 'constructor']) assert.equal((await post('/api/trip/pick', { mode: R, kind: bad })).status, 400);
+    // 좌표는 카드에도 넣지 않는다.
+    assert.ok(!JSON.stringify(first.options).includes('10.0'));
   });
 
-  await t.test('재생 장면: "환승 적게"이면 더 빠르지만 환승이 늘어나는 길은 Agent에게 가지 않는다. 환승이 줄어드는 길만 후보다', async () => {
-    reset([{ choice: 'A', reason: '환승 적게 기준에 맞게 갈아타지 않고 7분 빨라서' }]);
+  await t.test('[이 길로 가기]: 사람이 고르면 승인 없이 바뀌고 "사람이 고름"으로 기록된다. 고른 길의 종류가 Agent의 기준이 된다', async () => {
+    reset([{ choice: 'A', reason: '환승 적게 기준에 맞게 갈아타지 않고 더 빨라서' }]);
     await startReplay();
-    await post('/api/trip/criteria', { mode: R, criterion: 'transfers' });
+    const picked = (await post('/api/trip/pick', { mode: R, kind: 'transfers' })).body;
+    assert.deepStrictEqual([picked.card.headline, picked.card.summary], ['가상마을역까지 48분', '버스 700번 · 환승 0번 · 걷기 650m']);
+    assert.equal(picked.options.criterion, '지금 기준: 환승 적게');
+    assert.deepStrictEqual(picked.options.cards.map((c) => [c.label, c.current]), [['가장 빠른 길', false], ['가장 싼 길 · 환승 적은 길 · 덜 걷는 길 · 지금 가는 길', true]]);
+    const [log] = approvals();
+    assert.deepStrictEqual([log.kind, log.by, log.pick, log.from.label, log.to.label], ['picked', '사람이 고름', '환승 적은 길', '지하철 가상 1호선 → 버스 55번', '버스 700번']);
+    assert.equal(approvals().length, 1); // 승인 기록은 없다. 사람이 고른 기록 하나뿐이다
+    assert.equal(aiCalls.length, 0);
+
+    // 재생 장면: 더 빠르지만 환승이 늘어나는 길이 생겨도 Agent는 제안하지 않는다. 거르는 것은 코드다.
     await next();
-    const third = await next(); // 4분 빠르지만 환승이 2번인 길이 나옴
-    // 거르는 것은 코드다: 가장 빠른 길(환승 2번)은 빠지고, 2분 빠르고 환승이 없는 길만 후보가 된다.
-    assert.ok(third.notes.includes('더 빠른 길 1개가 있지만 "환승 적게" 기준에 맞지 않아 권하지 않았습니다.'));
-    assert.deepStrictEqual(third.agent.candidates.map((c) => [c.label, c.transfers, c.gainMin]), [['버스 700번', 0, 2]]);
-    await agentDone(R);
-    assert.deepStrictEqual(JSON.parse(aiCalls[0].prompt).후보.map((c) => c.노선), ['버스 700번']);
-    await next(); // 급행버스 900번(환승 0번)이 생김
-    const fourth = await agentDone(R);
-    assert.equal(fourth.agent.proposal.label, '버스 900번');
-    const sent = JSON.parse(aiCalls[1].prompt);
-    assert.equal(sent['내 기준'], '환승 적게');
-    assert.deepStrictEqual(sent.후보.map((c) => c.노선), ['버스 900번']); // 환승이 늘어나는 길은 AI에게 가지 않는다
-    assert.equal(agentLog().find((r) => r.kind === 'trip').criteria, '환승 적게');
+    const third = await next();
+    assert.equal(third.agent, undefined);
+    assert.equal(aiCalls.length, 0);
+    // 제안하지 않은 이유를 화면에 적는다. 이유도 코드가 계산한다.
+    assert.equal(third.skipped, '더 빠른 길이 있지만 지금 기준(환승 적게)에 맞지 않아 제안하지 않았습니다 · 환승 2번 늘어남');
+    // 맨 위는 그래도 가장 빠른 길이다. 지금 가는 길에는 가장 빠른 길과의 차이가 적힌다.
+    const [top, mine] = third.options.cards;
+    assert.deepStrictEqual([top.label, top.title, top.current, top.time], ['가장 빠른 길', '버스 12번 → 지하철 가상 2호선 → 버스 3번', false, '28분']);
+    assert.deepStrictEqual([mine.current, mine.label, mine.diff], [true, '가장 싼 길 · 환승 적은 길 · 덜 걷는 길 · 지금 가는 길', '4분 더 걸림 · 150원 쌈 · 환승 2번 적음 · 걷기 300m 적음']);
+    assert.equal(third.card.headline, '가상마을역까지 32분');
+
+    // [가장 빠른 길로 돌아가기]: 이것도 사람이 고르는 것이다.
+    const back = (await post('/api/trip/pick', { mode: R, kind: 'fast' })).body;
+    assert.deepStrictEqual([back.card.headline, back.options.criterion, back.options.cards[0].current], ['가상마을역까지 28분', '', true]);
+    assert.deepStrictEqual(approvals().map((r) => [r.kind, r.pick]), [['picked', '환승 적은 길'], ['picked', '가장 빠른 길']]);
   });
 
-  await t.test('기준을 바꾸면 길찾기를 새로 부르지 않고 찾아 둔 길로 다시 따진다. 계획은 승인 없이 바뀌지 않는다', async () => {
-    reset([{ choice: 'A', reason: '걷기 적게 기준에 맞게 덜 걸어서' }]);
-    const calls = [];
-    app.deps.searchRoutes = async () => { calls.push(1); return { routes: [route('버스 1번', 30, 1, 500), route('버스 2번', 33, 1, 250)], source: 'api', usage: { count: 1, limit: 25 } }; };
+  await t.test('재생 마지막 장면: 지금 가는 길이 다시 찾은 결과에 없으면 구간 시각을 지금 시각부터 다시 계산한다', async () => {
+    reset([{ choice: 'A', reason: '환승 적게 기준에 맞게 환승 없이 더 빨라서' }]);
+    await startReplay();
+    await post('/api/trip/pick', { mode: R, kind: 'transfers' }); // 18:00, 버스 700번 48분 (걷기 6분 → 버스 38분 → 걷기 4분)
+    await next();
+    await next();
+    await next(); // 18:20, 다시 찾은 길에 버스 700번이 없다
+    const last = await agentDone(R);
+    assert.deepStrictEqual([last.card.headline, last.card.arrive, last.card.noTimes], ['가상마을역까지 28분', '18:48 도착 예상', undefined]);
+    // 20분이 지났으니 걷기 6분은 끝났고 버스는 24분 남았다. 구간 시간의 합이 남은 시간과 같아야 시각이 거꾸로 가지 않는다.
+    assert.deepStrictEqual(last.card.legs.map((l) => [l.title, l.time]), [['버스 700번', '24분'], ['걷기', '4분']]);
+    assert.ok(!last.card.legs[0].detail.includes('정거장')); // 남은 정거장 수는 모르므로 적지 않는다
+    assert.deepStrictEqual(last.card.summary, '버스 700번 · 환승 0번 · 걷기 650m'); // 견주는 값(환승, 걷기)은 그대로다
+  });
+
+  await t.test('재생 자료의 버스 900번은 걷기 80m, 환승 0번이라 AI가 가장 빡빡한 숫자를 내도 후보에 남는다', async () => {
+    const [walkMin] = criteria.NUM.walkMaxRange;
+    const [transferMin] = criteria.NUM.transferMaxRange;
+    for (const criterion of ['fast', 'transfers', 'walk']) {
+      reset([{ criterion, walkMaxM: walkMin, transferMax: transferMin }, { choice: 'A', reason: `${criteria.LABELS[criterion]} 기준에 맞게 더 빨라서` }]);
+      await startReplay();
+      await post('/api/trip/situation', { mode: R, note: '다리가 아파요' });
+      const asked = await askDone(R);
+      await post('/api/decision', { mode: R, proposalId: asked.prefs.ask.id, decision: 'approved' });
+      await next();
+      await next();
+      await next();
+      const last = await agentDone(R);
+      const sent = JSON.parse(aiCalls[aiCalls.length - 1].prompt).후보;
+      assert.deepStrictEqual(sent.map((c) => c.노선), ['버스 900번'], criterion); // 한도를 넘는 다른 길은 코드가 뺀다
+      assert.equal(last.agent.proposal.label, '버스 900번', criterion);
+      if (criterion === 'walk') assert.equal(last.skipped, '다른 더 빠른 길은 지금 기준(걷기 적게 · 걷기 100m 이하 · 환승 0번 이하)에 맞지 않아 후보에서 뺐습니다 · 걷기 200m 늘어남'); // 제안이 따로 있을 때의 글
+      const top = last.options.cards[0];
+      assert.deepStrictEqual([top.title, top.facts.slice(0, 2)], ['버스 900번', ['환승 0번', '걷기 80m']]);
+      assert.ok(80 <= walkMin && 0 <= transferMin);
+    }
+  });
+
+  await t.test('가장 싼 길을 골랐으면 Agent는 더 비싼 길을 제안하지 않는다. 길찾기는 새로 부르지 않는다', async () => {
+    reset([{ choice: 'A', reason: '요금 싸게 기준에 맞게 값이 같고 더 빨라서' }]);
+    const answers = [
+      [route('버스 1번', 30, 1, 500, 1650), route('버스 2번', 40, 1, 500, 1500)],
+      [route('버스 9번', 25, 1, 500, 1900), route('버스 2번', 40, 1, 500, 1500)], // 15분 빠르지만 400원 비싼 길
+      [route('버스 9번', 25, 1, 500, 1900), route('버스 2번', 40, 1, 500, 1500), route('버스 3번', 33, 1, 500, 1500)], // 값이 같고 7분 빠른 길
+    ];
+    let n = 0;
+    app.deps.searchRoutes = async () => ({ routes: answers[Math.min(n++, 2)], source: 'api', usage: { count: n, limit: 25 } });
     await post('/api/trip/home', { lat: 10.05, lng: 20.05 });
     await post('/api/trip/shortcut', { mode: 'trip', which: 'home' });
     const first = (await post('/api/trip/position', { lat: 10, lng: 20 })).body;
-    assert.deepStrictEqual([first.card.headline, first.agent], ['집까지 30분', undefined]);
-    await post('/api/trip/criteria', { mode: 'trip', criterion: 'walk' });
+    assert.deepStrictEqual(first.options.chips.map((c) => c.text), ['가장 싼 길 · 1,500원부터']); // 환승과 걷기는 가장 빠른 길과 같아서 칩이 없다
+    assert.equal(first.options.cards[0].label, '가장 빠름 · 환승 가장 적음 · 가장 덜 걸음'); // 맨 위 카드에 배지를 합친다
+    const picked = (await post('/api/trip/pick', { mode: 'trip', kind: 'fare' })).body;
+    assert.equal(n, 1); // 고를 때 길찾기를 새로 부르지 않는다
+    assert.deepStrictEqual([picked.card.headline, picked.options.criterion, picked.agent], ['집까지 40분', '지금 기준: 요금 싸게', undefined]);
+    const moved = (await post('/api/trip/position', { lat: 10.002, lng: 20 })).body;
+    assert.deepStrictEqual([moved.card.headline, moved.agent], ['집까지 40분', undefined]); // 15분 빨라도 비싼 길은 제안하지 않는다
+    assert.equal(moved.skipped, '더 빠른 길이 있지만 지금 기준(요금 싸게)에 맞지 않아 제안하지 않았습니다 · 400원 비쌈');
+    assert.equal(aiCalls.length, 0);
+    await post('/api/trip/position', { lat: 10.004, lng: 20 });
     const proposed = await agentDone('trip');
-    assert.equal(calls.length, 1);
-    assert.equal(proposed.card.headline, '집까지 30분'); // 계획은 그대로
-    assert.deepStrictEqual([proposed.agent.proposal.label, proposed.agent.proposal.gainMin], ['버스 2번', -3]); // 3분 느리지만 250m 덜 걷는다
-    await post('/api/decision', { mode: 'trip', proposalId: proposed.agent.id, decision: 'approved' });
-    assert.equal((await state('trip')).card.headline, '집까지 33분');
+    assert.deepStrictEqual(JSON.parse(aiCalls[0].prompt).후보.map((c) => c.노선), ['버스 3번']); // 값이 같은 길만 AI에게 간다
+    assert.equal(JSON.parse(aiCalls[0].prompt)['내 기준'], '요금 싸게');
+    assert.equal(proposed.agent.proposal.label, '버스 3번');
+    // Agent의 제안은 여전히 승인이 필요하다.
+    assert.equal((await post('/api/plan/change', { mode: 'trip', proposalId: proposed.agent.id })).status, 403);
+    assert.equal((await state('trip')).card.headline, '집까지 40분');
   });
 
   await t.test('재생 장면: "짐이 많아요" → 이해한 기준 → 승인. 승인 전에는 서버가 기준을 바꾸지 않는다', async () => {
@@ -308,10 +429,10 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
     await next();
     const third = await next();
     assert.equal(third.agent, undefined);
-    assert.match(third.notes.join(' '), /기준에 맞지 않아 권하지 않았습니다/);
+    assert.equal(third.skipped, `더 빠른 길이 있지만 지금 기준(${BAGS_TEXT})에 맞지 않아 제안하지 않았습니다 · 걷기 250m 늘어남`);
     // [되돌리기]를 누르면 내 기준으로 돌아간다.
     const reverted = (await post('/api/trip/criteria/revert', { mode: R })).body;
-    assert.deepStrictEqual([reverted.prefs.today, reverted.prefs.criterion, reverted.prefs.ask], ['', 'fast', null]);
+    assert.deepStrictEqual([reverted.prefs.today, reverted.prefs.ask, app.activeCriteria('replay').criterion], ['', null, 'fast']);
   });
 
   await t.test('거절하면 기준은 바뀌지 않고, 그 뒤에 바꾸려고 해도 서버가 막는다', async () => {
@@ -335,7 +456,7 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
     assert.equal(asked.prefs.ask.text, '이렇게 이해했어요: 요금 싸게. 오늘만 이 기준으로 찾을까요?');
     assert.equal(asked.card.headline, before.card.headline); // 계획은 그대로
     assert.equal(asked.card.summary, before.card.summary);
-    assert.deepStrictEqual([asked.prefs.today, asked.prefs.criterion, asked.prefs.ask.decision], ['', 'fast', null]); // 기준도 그대로, 승인된 것도 없다
+    assert.deepStrictEqual([asked.prefs.today, asked.options.criterion, asked.prefs.ask.decision], ['', '', null]); // 기준도 그대로, 승인된 것도 없다
     assert.deepStrictEqual(app.activeCriteria('replay'), { criterion: 'fast', walkMaxM: null, transferMax: null });
     assert.deepStrictEqual(approvals(), []); // 승인 기록이 생기지 않았다
     assert.deepStrictEqual(Object.keys(agentLog()[0].proposal), ['criterion', 'walkMaxM', 'transferMax']);
@@ -361,7 +482,7 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
     assert.equal([...JSON.parse(aiCalls[aiCalls.length - 1].prompt).사정].length, 60);
   });
 
-  await t.test('실시간: 승인한 오늘 기준은 한국 시간 자정까지만 쓰이고, 내 기준 버튼을 누르면 바로 끝난다', async () => {
+  await t.test('실시간: 승인한 오늘 기준은 한국 시간 자정까지만 쓰이고, 내가 길을 직접 고르면 바로 끝난다', async () => {
     reset([BAGS]);
     app.deps.searchRoutes = async () => ({ routes: [route('버스 1번', 30, 1, 500)], source: 'api', usage: { count: 1, limit: 25 } });
     await post('/api/trip/home', { lat: 10.05, lng: 20.05 });
@@ -381,8 +502,11 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
     await post('/api/trip/situation', { mode: 'trip', note: '다리가 아파요' });
     const again = await askDone('trip');
     await post('/api/decision', { mode: 'trip', proposalId: again.prefs.ask.id, decision: 'approved' });
-    const picked = (await post('/api/trip/criteria', { mode: 'trip', criterion: 'fare' })).body;
-    assert.deepStrictEqual([picked.prefs.today, picked.prefs.criterion], ['', 'fare']);
+    assert.equal((await post('/api/trip/pick', { mode: 'trip', kind: 'fast' })).status, 404); // 아직 찾은 길이 없으면 고를 수 없다
+    assert.equal(app.activeCriteria('live').criterion, 'walk');
+    await post('/api/trip/position', { lat: 10, lng: 20 });
+    const picked = (await post('/api/trip/pick', { mode: 'trip', kind: 'fast' })).body;
+    assert.deepStrictEqual([picked.prefs.today, app.activeCriteria('live').criterion], ['', 'fast']);
   });
 
   await t.test('약속 시각(재생): 여유 있음 / 빠듯함 / N분 늦음을 코드가 계산하고, 못 맞추면 가장 덜 늦는 길과 늦는 시간을 그대로 보여 준다', async () => {

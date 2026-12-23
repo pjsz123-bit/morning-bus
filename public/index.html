@@ -55,8 +55,9 @@
 
       <!-- 내 기준, 오늘 사정, 약속 시각. 기준은 사람이 고르고, AI가 바꾸자고 하면 승인을 받는다 -->
       <section id="prefs" class="prefs" hidden>
-        <div id="crit" class="seg crit" role="group" aria-label="내 기준"></div>
+        <p id="now-crit" class="today" hidden><span id="now-crit-text"></span> <button type="button" id="btn-fastest" class="link">가장 빠른 길로 돌아가기</button></p>
         <p id="today" class="today" hidden><span id="today-text"></span> <button type="button" id="btn-revert" class="link">되돌리기</button></p>
+        <p id="skipped" class="skipped" hidden></p>
         <div id="situations" class="chips small" aria-label="오늘 사정"></div>
         <form id="note-form" class="search" hidden>
           <input type="text" id="note" placeholder="오늘 사정을 한 줄로 (60자)" aria-label="오늘 사정" autocomplete="off" maxlength="60" enterkeyhint="send">
@@ -110,7 +111,11 @@
         <span class="bone line"></span>
       </div>
 
+      <!-- 맨 위는 언제나 가장 빠른 길. 그 아래에 바로가기 칩과 다른 길 카드가 온다 (순서는 app.js 가 맞춘다) -->
+      <div id="stack" class="stack">
+      <div id="route-chips" class="chips small" aria-label="다른 길 바로가기" hidden></div>
       <article id="card" class="card" hidden>
+        <p id="card-kind" class="route-kind" hidden><span id="card-badge"></span> <small id="card-scope"></small></p>
         <div class="card-top">
           <span id="card-dest" class="dest"></span>
           <button type="button" id="btn-reset" class="link">목적지 바꾸기</button>
@@ -119,12 +124,14 @@
           <h1 id="headline"></h1>
           <p class="hero-arrive"><span id="arrive"></span> <small id="arrive-est"></small></p>
         </div>
+        <p id="card-diff" class="route-diff" hidden></p>
         <p id="card-warning" class="warning" hidden></p>
         <div id="card-chips" class="facts"></div>
         <div id="card-bar" class="bar"></div>
         <ol id="timeline" class="timeline"></ol>
         <p id="fare-note" class="foot fare-note" hidden></p>
       </article>
+      </div>
     </section>
 
     <!-- 학교(9시까지) 화면 -->

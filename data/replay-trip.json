@@ -650,7 +650,7 @@
     {
      "pathType": 2,
      "info": {
-      "totalTime": 30,
+      "totalTime": 32,
       "totalWalk": 450,
       "payment": 1500,
       "busTransitCount": 1,
@@ -664,7 +664,7 @@
       },
       {
        "trafficType": 2,
-       "sectionTime": 23,
+       "sectionTime": 25,
        "distance": 6300,
        "stationCount": 14,
        "lane": [
@@ -1327,7 +1327,7 @@
      "pathType": 2,
      "info": {
       "totalTime": 17,
-      "totalWalk": 300,
+      "totalWalk": 80,
       "payment": 1900,
       "busTransitCount": 1,
       "subwayTransitCount": 0
@@ -1335,12 +1335,12 @@
      "subPath": [
       {
        "trafficType": 3,
-       "sectionTime": 2,
-       "distance": 150
+       "sectionTime": 1,
+       "distance": 40
       },
       {
        "trafficType": 2,
-       "sectionTime": 13,
+       "sectionTime": 15,
        "distance": 1800,
        "stationCount": 4,
        "lane": [
@@ -1386,8 +1386,8 @@
       },
       {
        "trafficType": 3,
-       "sectionTime": 2,
-       "distance": 150
+       "sectionTime": 1,
+       "distance": 40
       }
      ]
     }

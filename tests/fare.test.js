@@ -84,7 +84,7 @@ test('계산할 수 없으면 길찾기가 준 값을 "부터"로 둔다. 대경
 test('AI에게는 계산한 요금도 숫자만 넘기고, 계속 어림값이라고 알린다', () => {
   const [fast, slow] = parse(pathOf(1500, walk, bus, city, dg('대구역', '구미', 46400)), pathOf(1500, walk, { ...bus, sectionTime: 200, lane: [{ busNo: '8' }] }));
   const found = trip.candidates({ route: slow, setAtMin: 0 }, [fast, slow], 0);
-  assert.equal(found.list[0].fareDiff, '1,750원 비쌈'); // 차이도 코드가 계산한다
+  assert.equal(found.list[0].fareDiff, '약 1,750원 비쌈'); // 차이도 코드가 계산한다. 계산한 어림 요금이 끼면 "약"을 붙인다
   const sent = JSON.parse(tripAgent.buildPrompt(found.current, found.list));
   assert.equal(sent.후보[0].요금, '3,250원');
   assert.match(sent['요금 안내'], /어림값/);

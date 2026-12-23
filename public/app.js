@@ -26,6 +26,7 @@ let stuckWhy = ''; // 20초를 넘긴 그때 무엇을 기다리고 있었는지
 let noteOpen = false; // "직접 쓰기"를 눌러 사정을 적는 칸이 열려 있다
 let timeOpen = false; // "시각 고르기"를 눌러 시각을 넣는 칸이 열려 있다
 let critAskId = null; // 승인/거절할 수 있는 "오늘 기준" 제안의 번호
+let focusKind = ''; // 마지막으로 누른 바로가기 칩의 종류 (한 길이 여러 종류일 때, [이 길로 가기]가 어느 기준이 될지 정한다)
 
 const LOADING_MAX_MS = 20000; // 어떤 경우에도 로딩은 이보다 길지 않게
 const LOCATE_MAX_MS = 12000; // 브라우저 위치를 기다리는 시간 (위치 허용 창이 떠 있는 동안도 센다)
@@ -667,13 +668,19 @@ function renderTrip(view) {
       ...parts.facts.map((text) => el('span', 'fact', text)),
       ...missing.map((text) => el('span', 'fact soft', text)),
     );
+    // 이 카드는 지금 가는 길이다. 가장 빠른 길이면 "가장 빠른 길"(또는 "가장 빠름 · 가장 쌈"), 아니면 가장 빠른 길과의 차이를 적는다.
+    const mine = view.options ? view.options.cards.find((c) => c.current) : null;
+    $('card-kind').hidden = !mine;
+    $('card-badge').textContent = mine ? mine.label : '';
+    $('card-scope').textContent = mine ? mine.scope : '';
+    setText($('card-diff'), mine && mine.diff);
     fillBar($('card-bar'), parts.bar, true);
     // 각 점의 예상 시각: 길을 찾은 시각에 구간 시간을 차례로 더한다.
     const total = parts.legs.reduce((sum, leg) => sum + leg.min, 0);
     const foundMin = clockMin((view.foot || []).find((text) => text.endsWith('에 찾음')));
-    const startMin = foundMin !== null ? foundMin : arriveMin === null ? null : arriveMin - total;
+    const startMin = card.noTimes ? null : foundMin !== null ? foundMin : arriveMin === null ? null : arriveMin - total;
     const startName = !live ? '출발 · 가상 위치' : manual ? `출발 · ${view.origin.name}` : '출발 · 지금 위치';
-    $('timeline').replaceChildren(...timelineRows(parts.legs, startName, startMin, parts.place, arriveMin === null ? '' : clockText(arriveMin)));
+    $('timeline').replaceChildren(...timelineRows(parts.legs, startName, startMin, parts.place, arriveMin === null || card.noTimes ? '' : clockText(arriveMin)));
   }
 
   renderMap(view.map && items.length === 0 && !picking ? view.map : null);
@@ -688,6 +695,7 @@ function renderTrip(view) {
   $('notes').replaceChildren(...(card ? view.notes || [] : []).map((text) => el('p', '', text)));
   setText($('foot'), (view.foot || []).join(' · '));
 
+  renderOptions(card && items.length === 0 ? view.options : null);
   renderPrefs(view, items.length > 0 || picking);
 
   const save = $('btn-save-home');
@@ -697,6 +705,56 @@ function renderTrip(view) {
   const next = $('btn-next');
   next.hidden = live || !view.dest || !r;
   next.textContent = r && r.isLast ? '처음부터 다시' : '다음 상황';
+}
+
+// ── 가장 빠른 길(맨 위)과 다른 길 카드 ──
+// 서버가 고르고 차이를 계산해 보낸 것을 그리기만 한다. 맨 위는 언제나 가장 빠른 길, 그 아래 바로가기 칩, 그 아래 다른 길.
+// 지금 가는 길은 구간까지 보이는 큰 카드(#card)이고, 나머지는 [이 길로 가기]가 달린 작은 카드다.
+const pickKind = (c) => (c.kinds.includes(focusKind) ? focusKind : c.kinds[0]);
+
+function optionCard(c) {
+  const box = el('article', 'card option');
+  box.id = `opt-${c.id}`;
+  const kind = el('p', 'route-kind');
+  kind.append(el('span', '', c.label), ' ', el('small', '', c.scope));
+  const hero = el('div', 'hero');
+  const arrive = el('p', 'hero-arrive');
+  arrive.append(el('span', '', c.arrive.replace(' 예상', '')), ' ', el('small', '', c.arrive ? '예상' : ''));
+  hero.append(el('h1', '', c.time), arrive);
+  box.append(kind, el('p', 'route-title', c.title), hero);
+  if (c.diff) box.append(el('p', 'route-diff', c.diff));
+  if (c.warning) box.append(el('p', 'warning', c.warning));
+  const facts = el('div', 'facts');
+  facts.append(...c.facts.map((text) => el('span', 'fact', text)));
+  const bar = el('div', 'bar');
+  const legs = c.legs.map(parseLeg);
+  fillBar(bar, legs.map((leg) => ({ type: leg.type, min: leg.min, time: leg.time, name: leg.type === 'walk' ? leg.name : leg.title })), true);
+  const go = el('button', 'btn ghost wide', '이 길로 가기');
+  go.type = 'button';
+  go.addEventListener('click', () => tripPost('/api/trip/pick', { kind: pickKind(c) })); // 사람이 직접 고른다. 승인 절차 없이 서버가 바꾸고 기록한다
+  box.append(facts, bar, go);
+  return box;
+}
+
+function renderOptions(options) {
+  const stack = $('stack');
+  for (const old of [...stack.querySelectorAll('.option')]) old.remove();
+  const chips = $('route-chips');
+  chips.hidden = !options || options.chips.length === 0;
+  chips.replaceChildren();
+  if (!options) {
+    stack.append(chips, $('card')); // 처음 자리로
+    return;
+  }
+  const nodeOf = (c) => (c.current ? $('card') : optionCard(c));
+  const nodes = options.cards.map(nodeOf);
+  chips.append(...options.chips.map((c) => chip(c.text, '', () => {
+    focusKind = c.kind;
+    const target = options.cards.find((x) => x.id === c.target);
+    const node = target && target.current ? $('card') : document.getElementById(`opt-${c.target}`);
+    if (node) node.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  })));
+  stack.append(nodes[0], chips, ...nodes.slice(1)); // 가장 빠른 길 → 칩 → 다른 길
 }
 
 // ── 내 기준, 오늘 사정, 약속 시각 ──
@@ -712,14 +770,11 @@ function renderPrefs(view, hide) {
   $('prefs').hidden = !p || hide;
   critAskId = null;
   if (!p || hide) return;
-  // 내 기준: 네 개 중 하나
-  $('crit').replaceChildren(...p.options.map((o) => {
-    const b = el('button', '', o.label);
-    b.type = 'button';
-    b.setAttribute('aria-pressed', String(o.key === p.criterion && !p.today));
-    b.addEventListener('click', () => tripPost('/api/trip/criteria', { criterion: o.key }));
-    return b;
-  }));
+  // 지금 기준: 사람이 고른 길의 종류. 가장 빠른 길로 가는 중이면 보이지 않는다
+  const now = view.options ? view.options.criterion : '';
+  setText($('skipped'), view.skipped);
+  $('now-crit').hidden = !now;
+  $('now-crit-text').textContent = now;
   // 오늘만 쓰는 기준 배지와 [되돌리기]
   $('today').hidden = !p.today;
   $('today-text').textContent = p.today || '';
@@ -969,6 +1024,7 @@ $('btn-origin-cancel').addEventListener('click', () => {
   $('q').value = '';
   if (tripView) renderTrip({ ...tripView, results: null, searchMessage: null });
 });
+$('btn-fastest').addEventListener('click', () => tripPost('/api/trip/pick', { kind: 'fast' }));
 $('btn-revert').addEventListener('click', () => tripPost('/api/trip/criteria/revert', {}));
 $('btn-crit-approve').addEventListener('click', () => decideCriteria('approved'));
 $('btn-crit-reject').addEventListener('click', () => decideCriteria('rejected'));

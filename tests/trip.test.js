@@ -19,6 +19,8 @@ app.deps.searchTrainStations = async () => { throw new Error('시험에서 진�
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'morning-bus-test-'));
 const readLog = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
+// 기록에 좌표나 이름이 없는지 볼 때 쓴다. 기록한 시각(time) 칸은 뺀다: "…:10.034Z" 같은 시각 글자가 좌표 "10.0"으로 잘못 걸리지 않게.
+const logText = (file) => readLog(file).map(({ time, ...rest }) => JSON.stringify(rest)).join('\n');
 
 // 가짜 길 하나. sig 가 같으면 같은 길이다.
 const route = (label, totalMin, transfers = 0, walkM = 300) => ({
@@ -305,7 +307,7 @@ test('서버', async (t) => {
     assert.deepStrictEqual(approvals().map((r) => r.kind), ['decision', 'changed']);
     assert.equal((await post('/api/decision', { mode: 'trip-replay', proposalId: view.agent.id, decision: 'rejected' })).status, 409);
     // 기록에는 노선, 시간, 환승, 걷는 거리만 남는다. 좌표와 정류장 이름은 없다.
-    const logs = fs.readFileSync(path.join(app.deps.outputDir, 'approvals.jsonl'), 'utf8') + fs.readFileSync(path.join(app.deps.outputDir, 'agent.jsonl'), 'utf8');
+    const logs = logText(path.join(app.deps.outputDir, 'approvals.jsonl')) + logText(path.join(app.deps.outputDir, 'agent.jsonl'));
     assert.ok(!/lat|lng|10\.0|20\.0|가상터미널|가상마을/.test(logs));
     for (const call of aiCalls) assert.ok(!/lat|lng|10\.0|20\.0|가상터미널|가상마을/.test(call.prompt));
   });
@@ -698,7 +700,7 @@ test('서버: 검색과 다른 도시', async (t) => {
     }
     assert.equal((await post('/api/decision', { mode: 'trip', proposalId: view.agent.id, decision: 'approved' })).status, 200);
     assert.equal((await state('trip')).card.headline, '나라중앙역까지 20분');
-    const logs = fs.readFileSync(path.join(app.deps.outputDir, 'agent.jsonl'), 'utf8') + fs.readFileSync(path.join(app.deps.outputDir, 'approvals.jsonl'), 'utf8');
+    const logs = logText(path.join(app.deps.outputDir, 'agent.jsonl')) + logText(path.join(app.deps.outputDir, 'approvals.jsonl'));
     const sent = aiCalls.map((c) => c.prompt + c.systemPrompt).join('\n');
     for (const secret of ['비밀검색어', '나라중앙', 'lat', 'lng', '12.0', '10.0', '비밀정류장']) {
       assert.ok(!logs.includes(secret), `기록에 ${secret}`);

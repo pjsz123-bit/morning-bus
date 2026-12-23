@@ -292,3 +292,29 @@ svg { display: block; }
 .ask-choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--s2); margin-top: var(--s4); }
 
 .next { margin-top: var(--s1); }
+
+/* ── 지도 ──
+   좁은 화면: 카드 위에 높이 240px쯤. 넓은 화면(1024px 이상): 왼쪽에 카드(바탕 글자 16px일 때 420px), 오른쪽 나머지가 지도. */
+.map-panel { position: relative; height: 15rem; border-radius: var(--radius); overflow: hidden; border: 1px solid #eceff3; box-shadow: var(--shadow); background: #e9edf2; }
+.map { position: absolute; inset: 0; isolation: isolate; background: #e9edf2; font: inherit; }
+/* 재생(가상 자료): 배경 지도 대신 옅은 모눈 */
+.map.no-tiles { background-color: #eef1f5; background-image: linear-gradient(#e3e7ec 1px, transparent 1px), linear-gradient(90deg, #e3e7ec 1px, transparent 1px); background-size: 3rem 3rem; }
+.map .leaflet-control-attribution { font-size: 0.6875rem; }
+.map-btn { position: absolute; top: var(--s2); right: var(--s2); z-index: 2; padding: var(--s1) var(--s3); border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--accent); font: inherit; font-size: var(--t1); font-weight: 600; box-shadow: var(--shadow); cursor: pointer; }
+.map-btn:disabled { color: var(--muted); cursor: default; }
+.map-notes { position: absolute; left: var(--s2); bottom: var(--s2); z-index: 2; max-width: 62%; display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1); pointer-events: none; }
+.map-chip { padding: 0.125rem var(--s2); border-radius: 0.375rem; background: rgba(255, 255, 255, .88); color: var(--muted); font-size: 0.6875rem; line-height: 1.4; }
+.map-chip.legend { color: var(--accent); font-weight: 600; }
+.map-virtual { position: absolute; right: var(--s2); bottom: 1.75rem; z-index: 2; pointer-events: none; } /* 오른쪽 아래, Leaflet 표시 위 */
+/* 목적지 핀: 뾰족한 쪽이 아래로 가게 돌린 물방울 */
+.map-pin { background: none; border: 0; }
+.map-pin::before { content: ""; position: absolute; left: 4px; top: 2px; width: 22px; height: 22px; border-radius: 50% 50% 50% 0; background: var(--danger); border: 2px solid #fff; transform: rotate(-45deg); box-shadow: 0 1px 3px rgba(16, 24, 40, .35); }
+.map-pin::after { content: ""; position: absolute; left: 11px; top: 9px; width: 8px; height: 8px; border-radius: 50%; background: #fff; }
+
+@media (min-width: 1024px) {
+  body.has-map .app { width: 26.25rem; max-width: none; margin: 0; }
+  body.has-map .map-panel { position: fixed; top: 0; right: 0; bottom: 0; left: 26.25rem; height: auto; border: 0; border-left: 1px solid var(--line); border-radius: 0; box-shadow: none; }
+  body.has-map .map-btn { top: var(--s3); right: var(--s3); }
+  body.has-map .map-notes { left: var(--s3); bottom: var(--s3); }
+  body.has-map .map-virtual { right: var(--s3); }
+}

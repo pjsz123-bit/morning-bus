@@ -28,7 +28,13 @@ const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/map.js': ['map.js', 'text/javascript; charset=utf-8'],
+  // 지도 라이브러리 Leaflet 1.9.4 (public/vendor/leaflet/ 에 파일로 둔다. 밖에서 불러오지 않는다)
+  '/vendor/leaflet/leaflet.js': ['vendor/leaflet/leaflet.js', 'text/javascript; charset=utf-8'],
+  '/vendor/leaflet/leaflet.css': ['vendor/leaflet/leaflet.css', 'text/css; charset=utf-8'],
+  ...Object.fromEntries(['layers.png', 'layers-2x.png', 'marker-icon.png', 'marker-icon-2x.png', 'marker-shadow.png'].map((name) => [`/vendor/leaflet/images/${name}`, [`vendor/leaflet/images/${name}`, 'image/png']])),
 };
+const TILE_ORIGIN = 'https://tile.openstreetmap.org'; // 실시간 모드의 배경 지도. 화면이 받는 바깥 자료는 이것 하나뿐이다 (data: 는 Leaflet 이 타일을 치울 때 쓰는 빈 그림)
 
 const REFRESH_MS = 30000; // 실시간은 30초마다
 const SAME_BUS_SHIFT_MIN = 10; // 실시간에서 도착 시각이 이보다 많이 달라지면 다른 버스로 본다
@@ -418,7 +424,25 @@ function presentTripAgent(run) {
   };
 }
 
-// 화면에 보낼 내용. 좌표는 보내지 않는다.
+// 지도에 그릴 것. 좌표는 여기(화면으로 보내는 map 칸)에만 넣는다. 기록과 AI에게 보내는 글에는 넣지 않는다.
+function tripMap(kind) {
+  const st = state.trip[kind];
+  if (!st.dest) return null;
+  const pair = (p) => (trip.validPoint(p) ? [p.lat, p.lng] : null);
+  // 파란 점: 재생은 그 상황의 가상 위치, 실시간은 직접 고른 곳 → 브라우저가 마지막으로 알려 준 위치 → 길을 찾은 곳
+  const here = kind === 'replay' ? replayTrip.frames[st.index].position : st.origin || st.here || st.lastPoint;
+  const run = state.agent[tripMode(kind)];
+  const proposed = run && run.kind === 'trip' && run.status === 'done' && run.proposal && !run.decision ? run.proposal.candidate.route : null;
+  return {
+    tiles: kind === 'live', // 재생은 가상 자료라서 배경 지도를 받지 않는다
+    origin: pair(here),
+    dest: pair(st.dest),
+    route: st.shown ? trip.mapLegs(st.shown.route, here, st.dest) : null,
+    proposal: proposed ? trip.mapLegs(proposed, here, st.dest) : null, // 승인하거나 거절하면 사라진다
+  };
+}
+
+// 화면에 보낼 내용. 좌표는 지도에 그릴 map 칸에만 들어 있다.
 function tripView(kind) {
   const st = state.trip[kind];
   const mode = tripMode(kind);
@@ -476,6 +500,8 @@ function tripView(kind) {
   if (st.source === 'sample') out.notes.push('만드는 동안 쓰는 저장된 응답입니다. 지금 위치에서 찾은 길이 아닙니다.');
   const run = state.agent[mode];
   if (run) out.agent = presentTripAgent(run);
+  const map = tripMap(kind);
+  if (map) out.map = map;
   return out;
 }
 
@@ -733,7 +759,7 @@ function send(res, status, type, body) {
     'Content-Type': type,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': "default-src 'self'",
+    'Content-Security-Policy': `default-src 'self'; img-src 'self' data: ${TILE_ORIGIN}`,
   });
   res.end(body);
 }

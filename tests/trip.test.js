@@ -20,6 +20,8 @@ app.deps.searchTrainStations = async () => { throw new Error('시험에서 진�
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'morning-bus-test-'));
 const readLog = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
 // 기록에 좌표나 이름이 없는지 볼 때 쓴다. 기록한 시각(time) 칸은 뺀다: "…:10.034Z" 같은 시각 글자가 좌표 "10.0"으로 잘못 걸리지 않게.
+// 화면으로 보낸 답에서 지도 칸(map)을 뺀 나머지. 좌표는 map 칸에만 있어야 한다.
+const outsideMap = (view) => { const { map, ...rest } = view; return JSON.stringify(rest); };
 const logText = (file) => readLog(file).map(({ time, ...rest }) => JSON.stringify(rest)).join('\n');
 
 // 가짜 길 하나. sig 가 같으면 같은 길이다.
@@ -379,7 +381,9 @@ test('서버', async (t) => {
     const after = await post('/api/trip/position', at(0));
     assert.equal(after.body.headline, '집까지 40분 · 버스 1번');
     assert.deepStrictEqual(calls[0], { from: at(0), to: HOME });
-    assert.ok(!JSON.stringify(after.body).includes('10.05')); // 화면에도 좌표는 보내지 않는다
+    // 좌표는 지도에 그릴 map 칸에만 보낸다. 그 밖의 칸에는 없다.
+    assert.deepStrictEqual(after.body.map.dest, [HOME.lat, HOME.lng]);
+    assert.ok(!outsideMap(after.body).includes('10.05'));
     assert.equal((await post('/api/trip/position', { lat: 999, lng: 0 })).status, 400);
   });
 
@@ -596,6 +600,46 @@ test('다른 도시: 출발역까지 가는 길과 기차 구간을 합친다. �
   assert.deepStrictEqual(trip.summary(joined), { label: '버스 1번 → 무궁화', minutes: 172, transfers: 1, walkM: 200 });
 });
 
+// ── 지도 (코드만) ──
+
+test('지도: 버스·지하철은 지나는 정류장 좌표를, 기차는 출발역과 도착역 좌표를 읽는다. 걷기에는 좌표가 없다', () => {
+  const stations = [[10.001, 20.002], [10.003, 20.004], [10.005, 20.006]].map(([y, x], index) => ({ index, x: String(x), y: String(y) })); // 진짜 응답처럼 x(경도), y(위도)가 글자로 온다
+  const routes = odsay.parseRoutes({ result: { path: [{ pathType: 2, info: { totalTime: 30 }, subPath: [
+    { trafficType: 3, sectionTime: 3, distance: 200 },
+    { trafficType: 2, sectionTime: 10, stationCount: 2, lane: [{ busNo: '7' }], startName: '가', endName: '나', startX: 20.002, startY: 10.001, endX: 20.006, endY: 10.005, passStopList: { stations } },
+    { trafficType: 1, sectionTime: 10, stationCount: 3, lane: [{ name: '가상 1호선' }], startName: '다', endName: '라', startX: 20.01, startY: 10.01, endX: 20.02, endY: 10.02, passStopList: { stations: [{ x: 'x', y: '' }] } }, // 정류장 좌표가 이상하면 타는 곳과 내리는 곳만 쓴다
+    { trafficType: 4, trainType: 3, sectionTime: 7, startName: '마', endName: '바', startX: 20.03, startY: 10.03, endX: 21, endY: 11 },
+  ] }] } });
+  assert.deepStrictEqual(routes[0].legs.map((l) => l.points), [
+    [],
+    [{ lat: 10.001, lng: 20.002 }, { lat: 10.003, lng: 20.004 }, { lat: 10.005, lng: 20.006 }],
+    [{ lat: 10.01, lng: 20.01 }, { lat: 10.02, lng: 20.02 }],
+    [{ lat: 10.03, lng: 20.03 }, { lat: 11, lng: 21 }],
+  ]);
+  // 기록과 AI에게 보내는 요약에는 좌표가 없다.
+  assert.ok(!/10\.0|20\.0|points/.test(JSON.stringify(trip.summary(routes[0]))));
+});
+
+test('지도: 타는 구간은 정류장을 차례로 잇고, 걷기는 앞 구간의 끝(없으면 출발 위치)과 뒤 구간의 처음(없으면 목적지)을 잇는다', () => {
+  const here = { lat: 10, lng: 20 };
+  const dest = { lat: 10.05, lng: 20.05 };
+  const ride = (type, ...pts) => ({ type, points: pts.map(([lat, lng]) => ({ lat, lng })) });
+  const walk = { type: 'walk', points: [] };
+  const drawn = trip.mapLegs({ legs: [walk, ride('subway', [10.01, 20], [10.02, 20], [10.03, 20]), walk, ride('bus', [10.031, 20.001], [10.049, 20.049]), walk] }, here, dest);
+  assert.deepStrictEqual(drawn.legs, [
+    { type: 'walk', points: [[10, 20], [10.01, 20]] },
+    { type: 'subway', points: [[10.01, 20], [10.02, 20], [10.03, 20]] },
+    { type: 'walk', points: [[10.03, 20], [10.031, 20.001]] },
+    { type: 'bus', points: [[10.031, 20.001], [10.049, 20.049]] },
+    { type: 'walk', points: [[10.049, 20.049], [10.05, 20.05]] },
+  ]);
+  assert.deepStrictEqual(drawn.stops, [[10.01, 20], [10.03, 20], [10.031, 20.001], [10.049, 20.049]]); // 타고 내리는 곳
+  // 좌표가 없는 구간과 그 앞뒤의 걷기는 그리지 않는다(엉뚱한 곳을 곧게 잇지 않는다). 출발 위치를 모르면 첫 걷기 선도 그리지 않는다.
+  assert.deepStrictEqual(trip.mapLegs({ legs: [walk, { type: 'bus' }, walk] }, here, dest), { legs: [], stops: [] });
+  assert.deepStrictEqual(trip.mapLegs({ legs: [walk] }, here, dest).legs, [{ type: 'walk', points: [[10, 20], [10.05, 20.05]] }]); // 걷기만 있는 길
+  assert.deepStrictEqual(trip.mapLegs({ legs: [walk, ride('bus', [10.01, 20], [91, 20], [10.02, 20])] }, null, dest).legs, [{ type: 'bus', points: [[10.01, 20], [10.02, 20]] }]);
+});
+
 // ── 서버: 검색, 출발 위치 직접 고르기, 다른 도시 ──
 
 test('서버: 검색과 다른 도시', async (t) => {
@@ -662,7 +706,8 @@ test('서버: 검색과 다른 도시', async (t) => {
     assert.match((await post('/api/trip/search', { mode: 'trip-replay', q: '가' })).body.searchMessage.text, /두 글자 이상/);
     const found = (await post('/api/trip/search', { mode: 'trip-replay', q: '아무 말' })).body;
     assert.deepStrictEqual(found.results.items.map((s) => [s.name, s.kind]), [['가상마을역', '지하철역'], ['가상마을 입구', '버스 정류장'], ['가상마을 주민센터', '버스 정류장']]);
-    assert.ok(!JSON.stringify(found).includes('lat')); // 좌표는 화면으로 보내지 않는다
+    assert.equal(found.map, undefined); // 목적지를 고르기 전에는 지도가 없고
+    assert.ok(!/"lat"|"lng"|10\.05|20\.05/.test(JSON.stringify(found))); // 검색 결과 목록에는 좌표를 넣지 않는다
     assert.equal((await post('/api/trip/choose', { mode: 'trip-replay', id: 9 })).status, 404);
     const chosen = (await post('/api/trip/choose', { mode: 'trip-replay', id: 1 })).body;
     assert.deepStrictEqual([chosen.dest, chosen.card.headline, chosen.card.arrive, chosen.replay.step], ['가상마을 입구', '가상마을 입구까지 42분', '18:42 도착 예상', '1/4']);
@@ -672,6 +717,126 @@ test('서버: 검색과 다른 도시', async (t) => {
     assert.equal((await state('trip-replay')).replay.isLast, true);
     const again = (await post('/api/trip/replay/next', { mode: 'trip-replay' })).body;
     assert.deepStrictEqual([again.dest, again.card], [null, undefined]);
+  });
+
+  // Agent가 끝날 때까지 기다린다.
+  const agentDone = async (mode) => {
+    for (let i = 0; i < 200; i++) {
+      const view = await state(mode);
+      if (view.agent && view.agent.status === 'done') return view;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error('Agent가 끝나지 않았습니다');
+  };
+
+  await t.test('지도 파일은 이 서버가 직접 준다. 화면이 바깥에서 받아도 되는 것은 실시간의 지도 타일뿐이다', async () => {
+    for (const url of ['/map.js', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css', '/vendor/leaflet/images/marker-icon.png']) {
+      assert.equal((await fetch(base + url)).status, 200, url);
+    }
+    const page = await fetch(base + '/');
+    assert.equal(page.headers.get('content-security-policy'), "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org");
+    assert.ok(!/(src|href)="(https?:)?\/\//.test(await page.text())); // 글꼴, 라이브러리를 바깥에서 불러오지 않는다
+    const vendor = path.join(__dirname, '..', 'public', 'vendor', 'leaflet');
+    assert.match(fs.readFileSync(path.join(vendor, 'leaflet.js'), 'utf8').slice(0, 200), /Leaflet 1\.9\.4,/);
+    assert.match(fs.readFileSync(path.join(vendor, 'LICENSE'), 'utf8'), /BSD 2-Clause License/); // 라이선스 파일을 함께 둔다
+    // 타일 주소와 출처 표시는 OpenStreetMap 타일 사용 규칙에 적힌 그대로다.
+    const mapJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'map.js'), 'utf8');
+    assert.ok(mapJs.includes("'https://tile.openstreetmap.org/{z}/{x}/{y}.png'"));
+    assert.match(mapJs, /href="https:\/\/www\.openstreetmap\.org\/copyright"[^>]*>OpenStreetMap<\/a> contributors/);
+  });
+
+  await t.test('지도(재생): 배경 지도 없이 가상 좌표로 그린다. 상황이 바뀌면 파란 점이 옮겨 가고, 제안하는 길은 승인 전에만 함께 그린다', async () => {
+    reset();
+    const mode = 'trip-replay';
+    assert.equal((await state(mode)).map, undefined); // 목적지를 고르기 전에는 지도가 없다
+    await post('/api/trip/search', { mode, q: '아무 말' });
+    const first = (await post('/api/trip/choose', { mode, id: 0 })).body;
+    assert.deepStrictEqual([first.map.tiles, first.map.origin, first.map.dest, first.map.proposal], [false, [10, 20], [10.05, 20.05], null]);
+    const legs = first.map.route.legs;
+    assert.deepStrictEqual(legs.map((l) => [l.type, l.points.length]), [['walk', 2], ['subway', 9], ['walk', 2], ['bus', 6], ['walk', 2]]);
+    assert.deepStrictEqual(legs[0].points, [[10, 20], legs[1].points[0]]); // 걷기 선은 출발 위치에서 첫 정류장으로
+    assert.deepStrictEqual(legs[4].points, [legs[3].points[5], [10.05, 20.05]]); // 마지막 정류장에서 목적지로
+    assert.equal(first.map.route.stops.length, 4);
+
+    const next = async () => (await post('/api/trip/replay/next', { mode })).body;
+    const second = await next();
+    assert.deepStrictEqual(second.map.origin, [10.0018, 20]); // 300m를 넘지 않아 길은 다시 찾지 않아도 파란 점은 옮겨 간다
+    assert.deepStrictEqual(second.map.route.legs.slice(1), legs.slice(1));
+    const third = await next();
+    assert.deepStrictEqual(third.map.origin, [10.015, 20]); // 멀리 이동: 1.6km 북쪽
+    assert.deepStrictEqual(third.map.route.legs[0].points[0], [10.015, 20]); // 길도 새 위치에서 다시 그린다
+    await agentDone(mode);
+    await next();
+    const fourth = await agentDone(mode);
+    assert.equal(fourth.agent.proposal.label, '버스 900번');
+    assert.deepStrictEqual(fourth.map.route.legs.map((l) => l.type), ['walk', 'subway', 'walk', 'bus', 'walk']); // 지금 길
+    assert.deepStrictEqual(fourth.map.proposal.legs.map((l) => l.type), ['walk', 'bus', 'walk']); // 제안하는 길을 함께 보낸다
+    // 두 길은 서로 다른 쪽으로 간다: 지금 길은 북쪽으로 먼저, 제안하는 길은 동쪽으로 먼저.
+    const mid = (points) => points[Math.floor(points.length / 2)];
+    assert.ok(mid(fourth.map.route.legs[1].points)[1] < 20.005 && mid(fourth.map.proposal.legs[1].points)[1] > 20.02);
+
+    await post('/api/decision', { mode, proposalId: fourth.agent.id, decision: 'approved' });
+    const after = await state(mode);
+    assert.equal(after.map.proposal, null); // 승인하면 제안한 길만 남는다
+    assert.deepStrictEqual(after.map.route, fourth.map.proposal);
+    // 지도 좌표는 기록과 AI에게 보낸 글에 없다.
+    const logs = logText(path.join(app.deps.outputDir, 'agent.jsonl')) + logText(path.join(app.deps.outputDir, 'approvals.jsonl'));
+    const sent = aiCalls.map((c) => c.prompt + c.systemPrompt).join('\n');
+    for (const secret of ['10.0', '20.0', 'points', 'stops', 'lat', 'lng']) {
+      assert.ok(!logs.includes(secret), `기록에 ${secret}`);
+      assert.ok(!sent.includes(secret), `AI에게 보낸 글에 ${secret}`);
+    }
+  });
+
+  await t.test('지도(실시간): 좌표는 화면의 map 칸에만 보낸다. 조금만 움직여도 파란 점은 옮겨 가고, 거절하면 제안하는 길이 사라진다', async () => {
+    reset();
+    fakeStations();
+    // 정류장 좌표가 든 가짜 길. 좌표마다 다른 숫자를 써서 어디로 새는지 찾을 수 있게 한다.
+    const stops = (label, totalMin, ...pts) => ({
+      ...route(label, totalMin),
+      legs: [{ type: 'walk', min: 3, distanceM: 300, line: '', lanes: [], from: '', to: '', stops: null, points: [] },
+        { type: 'bus', min: totalMin - 3, distanceM: 4000, line: label, lanes: [label], from: '비밀정류장', to: '우리집앞', stops: 2, points: pts.map(([lat, lng]) => ({ lat, lng })) }],
+    });
+    const r7 = (min) => stops('버스 7번', min, [10.0011, 20.0022], [10.5033, 20.5044], [11.9955, 20.0066]);
+    const r9 = stops('버스 9번', 20, [10.0077, 20.0088], [11.4099, 19.6011], [11.9933, 19.9944]);
+    let answer = [r7(30)];
+    app.deps.searchRoutes = async () => ({ routes: answer, source: 'api', usage: { count: 2, limit: 25 } });
+    await pickDest();
+    const shown = (await post('/api/trip/position', P0)).body;
+    assert.deepStrictEqual([shown.map.tiles, shown.map.origin, shown.map.dest, shown.map.proposal], [true, [P0.lat, P0.lng], [DEST.lat, DEST.lng], null]);
+    assert.deepStrictEqual(shown.map.route.legs, [
+      { type: 'walk', points: [[10, 20], [10.0011, 20.0022]] },
+      { type: 'bus', points: [[10.0011, 20.0022], [10.5033, 20.5044], [11.9955, 20.0066]] },
+    ]);
+    const SECRETS = ['10.0011', '20.0022', '10.5033', '11.9955', '10.0077', '11.4099', '19.9944', '"lat"', '"lng"', 'points'];
+    for (const secret of SECRETS) assert.ok(!outsideMap(shown).includes(secret), `map 칸 밖에 ${secret}`);
+
+    // 100m만 움직임: 길은 다시 찾지 않지만 파란 점은 옮겨 간다.
+    const near = (await post('/api/trip/position', east(100))).body;
+    assert.deepStrictEqual(near.map.origin, [east(100).lat, east(100).lng]);
+    assert.match(near.notes.join(' '), /다시 찾지 않았습니다/);
+
+    // 400m 움직임: 더 빠른 길이 생겨 Agent가 제안한다. 지금 길과 제안하는 길을 함께 보낸다.
+    answer = [r7(28), r9];
+    await post('/api/trip/position', east(400));
+    const proposed = await agentDone('trip');
+    assert.deepStrictEqual(proposed.map.proposal.legs[1].points, [[10.0077, 20.0088], [11.4099, 19.6011], [11.9933, 19.9944]]);
+    assert.deepStrictEqual(proposed.map.route.legs[1].points[1], [10.5033, 20.5044]);
+    for (const secret of SECRETS) assert.ok(!outsideMap(proposed).includes(secret), `map 칸 밖에 ${secret}`);
+
+    // 거절: 제안하는 길은 사라지고 지금 길은 그대로다.
+    await post('/api/decision', { mode: 'trip', proposalId: proposed.agent.id, decision: 'rejected' });
+    const after = await state('trip');
+    assert.deepStrictEqual([after.map.proposal, after.map.route], [null, proposed.map.route]);
+
+    // 기록과 AI에게 보낸 글에는 내 위치도, 목적지도, 정류장 좌표도 없다.
+    const logs = logText(path.join(app.deps.outputDir, 'agent.jsonl')) + logText(path.join(app.deps.outputDir, 'approvals.jsonl'));
+    const sent = aiCalls.map((c) => c.prompt + c.systemPrompt).join('\n');
+    assert.equal(aiCalls.length, 1);
+    for (const secret of [...SECRETS, '12.0', '10.0', 'stops', '비밀정류장']) {
+      assert.ok(!logs.includes(secret), `기록에 ${secret}`);
+      assert.ok(!sent.includes(secret), `AI에게 보낸 글에 ${secret}`);
+    }
   });
 
   await t.test('실시간: 검색 결과에서 고르면 목적지가 되고 최근 고른 곳에 남는다. 검색어는 기록과 AI에게 가지 않는다', async () => {
@@ -856,7 +1021,8 @@ test('서버: 검색과 다른 도시', async (t) => {
     const chosen = (await post('/api/trip/choose', { mode: 'trip', id: 1 })).body;
     assert.deepStrictEqual([calls.length, calls[1].from], [2, P0]);
     assert.equal(chosen.card.headline, '가상중앙역까지 12분'); // 가짜 길찾기는 이 목적지에 12분짜리 길을 준다
-    assert.ok(!JSON.stringify(chosen).includes('"lat"')); // 받아 둔 위치를 화면으로 보내지는 않는다
+    assert.deepStrictEqual(chosen.map.origin, [P0.lat, P0.lng]); // 받아 둔 위치는 지도의 파란 점으로만 보낸다
+    assert.ok(!/"lat"|"lng"|"points"/.test(outsideMap(chosen)));
     // 목적지를 지웠다가 5분 뒤에 다시 고르면, 오래된 위치는 쓰지 않고 새 위치를 기다린다.
     await post('/api/trip/reset', { mode: 'trip' });
     clock += 6 * 60 * 1000;

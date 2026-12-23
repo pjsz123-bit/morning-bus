@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>길 안내</title>
+  <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -41,6 +42,18 @@
       <p id="search-note" class="foot" hidden></p>
 
       <p id="replay-step" class="step" hidden></p>
+
+      <!-- 지도: 좁은 화면에서는 카드 위에, 넓은 화면(1024px 이상)에서는 오른쪽에 크게 -->
+      <div id="map-panel" class="map-panel" hidden>
+        <div id="map" class="map" role="img" aria-label="길을 그린 지도"></div>
+        <button type="button" id="btn-locate" class="map-btn">내 위치로</button>
+        <p id="map-virtual" class="map-chip map-virtual" hidden>가상 자료 · 지도 배경 없음</p>
+        <div class="map-notes">
+          <p id="map-legend" class="map-chip legend" hidden>굵은 파란 선 · 제안하는 길</p>
+          <p class="map-chip">정류장을 곧게 이은 선 · 도로 모양 아님</p>
+        </div>
+      </div>
+      <p id="map-status" class="foot" hidden></p>
 
       <div id="welcome" class="state" hidden>
         <p class="state-title">어디로 갈까요?</p>
@@ -119,6 +132,8 @@
     <button type="button" id="btn-next" class="btn primary wide next" hidden>다음 상황</button>
   </div>
 
+  <script src="/vendor/leaflet/leaflet.js"></script>
+  <script src="/map.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

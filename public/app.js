@@ -239,6 +239,7 @@ function start(nextScreen, nextMode) {
   $('btn-replay').setAttribute('aria-pressed', String(mode === 'replay'));
   $('badge').hidden = mode !== 'replay'; // 재생 모드에서는 항상 표시
   $('screen-trip').hidden = screen !== 'trip';
+  if (screen !== 'trip') renderMap(null); // 학교 화면에는 지도가 없다
   $('screen-school').hidden = screen !== 'school';
   $('btn-next').hidden = true;
   $('btn-save-home').hidden = true;
@@ -640,6 +641,8 @@ function renderTrip(view) {
     $('timeline').replaceChildren(...timelineRows(parts.legs, startName, startMin, parts.place, arriveMin === null ? '' : clockText(arriveMin)));
   }
 
+  renderMap(view.map && items.length === 0 && !picking ? view.map : null);
+
   setText($('message'), message && message.text);
   $('message').className = `state${message && message.kind === 'error' ? ' error' : ''}`;
   setText($('detail'), '');
@@ -656,6 +659,43 @@ function renderTrip(view) {
   const next = $('btn-next');
   next.hidden = live || !view.dest || !r;
   next.textContent = r && r.isLast ? '처음부터 다시' : '다음 상황';
+}
+
+// ── 지도 ──
+// 지도가 없어도(파일을 못 불러왔거나 그리다 실패해도) 나머지 화면은 그대로 돈다.
+let mapData = null;
+function renderMap(data) {
+  mapData = data;
+  const hasMap = typeof RouteMap !== 'undefined';
+  const show = Boolean(data) && screen === 'trip' && (!hasMap || RouteMap.usable());
+  $('map-panel').hidden = !show || !hasMap;
+  document.body.classList.toggle('has-map', show && hasMap); // 넓은 화면에서 카드를 왼쪽에, 지도를 오른쪽에 둔다
+  let status = '';
+  if (data && screen === 'trip') {
+    if (!hasMap) status = '지도를 불러오지 못했습니다. 길 안내는 아래 카드로 그대로 볼 수 있습니다.';
+    else {
+      if (show) {
+        try {
+          RouteMap.render($('map'), data);
+        } catch {
+          // 지도는 덤이다. 실패해도 카드는 그대로 둔다.
+        }
+      }
+      status = RouteMap.status(data);
+      if (!RouteMap.usable()) {
+        $('map-panel').hidden = true;
+        document.body.classList.remove('has-map');
+      }
+      $('btn-locate').disabled = !RouteMap.hasOrigin();
+    }
+    $('map-virtual').hidden = Boolean(data.tiles);
+    $('map-legend').hidden = !data.proposal;
+  }
+  setText($('map-status'), status);
+}
+if (typeof RouteMap !== 'undefined') {
+  RouteMap.onChange(() => renderMap(mapData)); // 배경 지도를 못 받았을 때 한 줄로 알린다
+  $('btn-locate').addEventListener('click', () => RouteMap.goToOrigin());
 }
 
 // ── 학교 (9시까지) ──

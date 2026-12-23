@@ -1,0 +1,533 @@
+{
+ "note": "발표용 가상 자료. 실제 좌표, 역, 노선, 시간이 아니다. paths 는 ODsay 응답의 path 와 같은 모양이고, 일부러 시간순이 아니게 섞어 두었다.",
+ "home": {
+  "lat": 10.05,
+  "lng": 20.05
+ },
+ "frames": [
+  {
+   "title": "학교에서 출발",
+   "now": "18:00",
+   "position": {
+    "lat": 10,
+    "lng": 20
+   },
+   "paths": [
+    {
+     "pathType": 2,
+     "info": {
+      "totalTime": 48,
+      "totalWalk": 650,
+      "busTransitCount": 1,
+      "subwayTransitCount": 0
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 6,
+       "distance": 400
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 38,
+       "distance": 9000,
+       "stationCount": 20,
+       "lane": [
+        {
+         "busNo": "700"
+        }
+       ],
+       "startName": "가상대학 정문",
+       "endName": "가상마을 입구"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    },
+    {
+     "pathType": 3,
+     "info": {
+      "totalTime": 42,
+      "totalWalk": 800,
+      "busTransitCount": 1,
+      "subwayTransitCount": 1
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 5,
+       "distance": 350
+      },
+      {
+       "trafficType": 1,
+       "sectionTime": 20,
+       "distance": 8800,
+       "stationCount": 8,
+       "lane": [
+        {
+         "name": "가상 1호선"
+        }
+       ],
+       "startName": "가상대학역",
+       "endName": "가상시장역"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 10,
+       "distance": 2250,
+       "stationCount": 5,
+       "lane": [
+        {
+         "busNo": "55"
+        }
+       ],
+       "startName": "가상시장",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "200m 걸어감",
+   "now": "18:03",
+   "position": {
+    "lat": 10.0018,
+    "lng": 20
+   },
+   "paths": [
+    {
+     "pathType": 3,
+     "info": {
+      "totalTime": 39,
+      "totalWalk": 600,
+      "busTransitCount": 1,
+      "subwayTransitCount": 1
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 2,
+       "distance": 150
+      },
+      {
+       "trafficType": 1,
+       "sectionTime": 20,
+       "distance": 8800,
+       "stationCount": 8,
+       "lane": [
+        {
+         "name": "가상 1호선"
+        }
+       ],
+       "startName": "가상대학역",
+       "endName": "가상시장역"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 10,
+       "distance": 2250,
+       "stationCount": 5,
+       "lane": [
+        {
+         "busNo": "55"
+        }
+       ],
+       "startName": "가상시장",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    },
+    {
+     "pathType": 2,
+     "info": {
+      "totalTime": 46,
+      "totalWalk": 550,
+      "busTransitCount": 1,
+      "subwayTransitCount": 0
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 300
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 38,
+       "distance": 9000,
+       "stationCount": 20,
+       "lane": [
+        {
+         "busNo": "700"
+        }
+       ],
+       "startName": "가상대학 정문",
+       "endName": "가상마을 입구"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "조금 더 빠르지만 더 많이 갈아타는 길이 나옴",
+   "now": "18:12",
+   "position": {
+    "lat": 10.009,
+    "lng": 20
+   },
+   "paths": [
+    {
+     "pathType": 2,
+     "info": {
+      "totalTime": 30,
+      "totalWalk": 450,
+      "busTransitCount": 1,
+      "subwayTransitCount": 0
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 23,
+       "distance": 6300,
+       "stationCount": 14,
+       "lane": [
+        {
+         "busNo": "700"
+        }
+       ],
+       "startName": "가상대학 정문",
+       "endName": "가상마을 입구"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    },
+    {
+     "pathType": 3,
+     "info": {
+      "totalTime": 28,
+      "totalWalk": 750,
+      "busTransitCount": 2,
+      "subwayTransitCount": 1
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 2,
+       "distance": 150
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 5,
+       "distance": 1350,
+       "stationCount": 3,
+       "lane": [
+        {
+         "busNo": "12"
+        }
+       ],
+       "startName": "가상사거리",
+       "endName": "가상환승센터"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 1,
+       "sectionTime": 7,
+       "distance": 3300,
+       "stationCount": 3,
+       "lane": [
+        {
+         "name": "가상 2호선"
+        }
+       ],
+       "startName": "가상환승센터역",
+       "endName": "가상공원역"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 5,
+       "distance": 1350,
+       "stationCount": 3,
+       "lane": [
+        {
+         "busNo": "3"
+        }
+       ],
+       "startName": "가상공원",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      }
+     ]
+    },
+    {
+     "pathType": 3,
+     "info": {
+      "totalTime": 32,
+      "totalWalk": 500,
+      "busTransitCount": 1,
+      "subwayTransitCount": 1
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 1,
+       "distance": 50
+      },
+      {
+       "trafficType": 1,
+       "sectionTime": 14,
+       "distance": 6600,
+       "stationCount": 6,
+       "lane": [
+        {
+         "name": "가상 1호선"
+        }
+       ],
+       "startName": "가상대학역",
+       "endName": "가상시장역"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 10,
+       "distance": 2250,
+       "stationCount": 5,
+       "lane": [
+        {
+         "busNo": "55"
+        }
+       ],
+       "startName": "가상시장",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "title": "급행버스 900번이 다니기 시작함",
+   "now": "18:20",
+   "position": {
+    "lat": 10.02,
+    "lng": 20
+   },
+   "paths": [
+    {
+     "pathType": 3,
+     "info": {
+      "totalTime": 24,
+      "totalWalk": 500,
+      "busTransitCount": 1,
+      "subwayTransitCount": 1
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 1,
+       "distance": 50
+      },
+      {
+       "trafficType": 1,
+       "sectionTime": 6,
+       "distance": 3300,
+       "stationCount": 3,
+       "lane": [
+        {
+         "name": "가상 1호선"
+        }
+       ],
+       "startName": "가상대학역",
+       "endName": "가상시장역"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 10,
+       "distance": 2250,
+       "stationCount": 5,
+       "lane": [
+        {
+         "busNo": "55"
+        }
+       ],
+       "startName": "가상시장",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 4,
+       "distance": 250
+      }
+     ]
+    },
+    {
+     "pathType": 3,
+     "info": {
+      "totalTime": 21,
+      "totalWalk": 700,
+      "busTransitCount": 2,
+      "subwayTransitCount": 1
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 1,
+       "distance": 100
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 3,
+       "distance": 900,
+       "stationCount": 2,
+       "lane": [
+        {
+         "busNo": "12"
+        }
+       ],
+       "startName": "가상사거리",
+       "endName": "가상환승센터"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 1,
+       "sectionTime": 5,
+       "distance": 2200,
+       "stationCount": 2,
+       "lane": [
+        {
+         "name": "가상 2호선"
+        }
+       ],
+       "startName": "가상환승센터역",
+       "endName": "가상공원역"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 3,
+       "distance": 200
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 4,
+       "distance": 900,
+       "stationCount": 2,
+       "lane": [
+        {
+         "busNo": "3"
+        }
+       ],
+       "startName": "가상공원",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 2,
+       "distance": 200
+      }
+     ]
+    },
+    {
+     "pathType": 2,
+     "info": {
+      "totalTime": 17,
+      "totalWalk": 300,
+      "busTransitCount": 1,
+      "subwayTransitCount": 0
+     },
+     "subPath": [
+      {
+       "trafficType": 3,
+       "sectionTime": 2,
+       "distance": 150
+      },
+      {
+       "trafficType": 2,
+       "sectionTime": 13,
+       "distance": 1800,
+       "stationCount": 4,
+       "lane": [
+        {
+         "busNo": "900"
+        }
+       ],
+       "startName": "가상터미널",
+       "endName": "가상마을"
+      },
+      {
+       "trafficType": 3,
+       "sectionTime": 2,
+       "distance": 150
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

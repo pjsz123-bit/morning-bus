@@ -1,0 +1,128 @@
+:root {
+  --bg: #f7f7f5;
+  --text: #1b1b1b;
+  --muted: #6b6b6b;
+  --line: #d9d9d4;
+  --accent: #1f5fbf;
+  --red: #c62828;
+  --amber: #a15c00;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 24px;
+}
+
+button {
+  font: inherit;
+  padding: 10px 20px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); }
+button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+.modes { display: flex; gap: 8px; }
+.modes button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+#badge {
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: #fff3cd;
+  color: #6b4e00;
+  font-weight: 700;
+}
+
+main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px;
+  text-align: center;
+}
+
+#context { margin: 0; color: var(--muted); font-size: 1.1rem; }
+
+h1 {
+  margin: 0;
+  font-size: clamp(2rem, 4.3vw, 4.6rem);
+  line-height: 1.25;
+  text-wrap: balance;
+  word-break: keep-all;
+}
+
+#warning {
+  margin: 0;
+  font-size: clamp(1.4rem, 3.2vw, 2.6rem);
+  font-weight: 700;
+  word-break: keep-all;
+}
+#warning.late { color: var(--red); }
+#warning.tight { color: var(--amber); }
+
+#message { margin: 0; font-size: 1.4rem; }
+#message.error { color: var(--red); font-weight: 700; }
+#message.empty { color: var(--muted); }
+#detail, #notes p { margin: 0; color: var(--muted); }
+
+section { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+
+table { margin-top: 16px; border-collapse: collapse; font-size: 1.05rem; }
+th, td { padding: 8px 16px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 400; }
+tr.planned td { font-weight: 700; }
+td.status-no { color: var(--red); }
+td.status-tight { color: var(--amber); }
+
+#ask-choices { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 32px; }
+#ask-choices button { font-size: 1.6rem; padding: 16px 28px; }
+
+#btn-next { margin-top: 16px; font-size: 1.3rem; padding: 14px 32px; }
+
+[hidden] { display: none !important; }
+
+/* Agent가 한 일과 제안 */
+#agent { gap: 10px; max-width: 46rem; margin-top: 8px; padding: 20px 24px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+#agent p, #agent ol, #agent ul { margin: 0; }
+#agent-title { color: var(--muted); }
+#agent-steps, #agent-rejected { padding-left: 1.4em; text-align: left; line-height: 1.6; }
+#agent-rejected { color: var(--muted); }
+#agent-proposal { font-size: 1.35rem; font-weight: 700; word-break: keep-all; }
+#agent-note { color: var(--amber); font-weight: 700; }
+#agent-buttons { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 8px; }
+#agent-buttons button { font-size: 1.3rem; padding: 14px 28px; }
+#btn-approve { background: var(--accent); border-color: var(--accent); color: #fff; }
+#agent-buttons button:disabled { opacity: 0.5; cursor: default; }
+#agent-result { font-weight: 700; }
+
+/* 집으로 모드 */
+header { flex-wrap: wrap; }
+#estimate { margin: 0; color: var(--muted); font-size: 1.1rem; }
+#legs { margin: 0; padding-left: 1.4em; text-align: left; line-height: 1.7; }
+#legs:empty, #agent-steps:empty, #agent-rejected:empty { display: none; }
+#btn-save-home { margin-top: 8px; }

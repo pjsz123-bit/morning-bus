@@ -1,0 +1,30 @@
+{
+  "note": "발표용 가상 자료. 실제 정류장, 버스, 시각이 아니다.",
+  "settings": {
+    "boardName": "가상 정류장", "alightName": "가상 대학교",
+    "arriveBy": "09:00", "walkToStopMin": 5, "walkToClassMin": 8, "marginMin": 5
+  },
+  "routes": [
+    { "routeNo": "101", "rideMin": 12 },
+    { "routeNo": "202", "rideMin": 15 },
+    { "routeNo": "303", "rideMin": 10 }
+  ],
+  "frames": [
+    { "title": "평소 아침", "now": "08:00",
+      "arrivals": [ { "routeNo": "101", "arrtime": 1200 } ] },
+    { "title": "101번이 늦어짐", "now": "08:06",
+      "arrivals": [
+        { "routeNo": "101", "arrtime": 2340 },
+        { "routeNo": "202", "arrtime": 1560 },
+        { "routeNo": "303", "arrtime": 360 }
+      ] }
+  ],
+  "expected": [
+    [ { "routeNo": "101", "busAt": "08:20", "leaveAt": "08:10", "classAt": "08:40", "status": "가능" } ],
+    [
+      { "routeNo": "101", "busAt": "08:45", "leaveAt": "08:35", "classAt": "09:05", "status": "불가" },
+      { "routeNo": "202", "busAt": "08:32", "leaveAt": "08:22", "classAt": "08:55", "status": "가능" },
+      { "routeNo": "303", "busAt": "08:12", "leaveAt": "08:02", "latestLeaveAt": "08:07", "classAt": "08:30", "status": "여유 부족" }
+    ]
+  ]
+}

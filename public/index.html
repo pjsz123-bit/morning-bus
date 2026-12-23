@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>아침 버스 안내</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header>
+    <div class="modes">
+      <button type="button" id="btn-school">등교</button>
+      <button type="button" id="btn-home">집으로</button>
+    </div>
+    <div class="modes">
+      <button type="button" id="btn-live">실시간</button>
+      <button type="button" id="btn-replay">재생</button>
+    </div>
+    <p id="badge" hidden>재생 중 · 가상 자료</p>
+  </header>
+
+  <main>
+    <p id="context"></p>
+
+    <section id="ask" hidden>
+      <h1 id="ask-question"></h1>
+      <div id="ask-choices"></div>
+    </section>
+
+    <section id="plan">
+      <h1 id="headline">불러오는 중…</h1>
+      <p id="warning" hidden></p>
+      <p id="estimate" hidden></p>
+      <ol id="legs"></ol>
+      <p id="message" hidden></p>
+      <p id="detail" hidden></p>
+      <div id="notes"></div>
+
+      <section id="agent" hidden>
+        <p id="agent-title"></p>
+        <ol id="agent-steps"></ol>
+        <p id="agent-proposal" hidden></p>
+        <p id="agent-note" hidden></p>
+        <p id="agent-reason" hidden></p>
+        <ul id="agent-rejected"></ul>
+        <div id="agent-buttons" hidden>
+          <button type="button" id="btn-approve">이 버스로 바꾸기</button>
+          <button type="button" id="btn-reject">그대로 두기</button>
+        </div>
+        <p id="agent-result" hidden></p>
+      </section>
+
+      <button type="button" id="btn-save-home" hidden>지금 위치를 집으로 저장</button>
+      <table id="options" hidden>
+        <thead>
+          <tr><th>버스</th><th>나갈 시각</th><th>버스 도착</th><th>강의실 도착 예상</th><th>상태</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </section>
+
+    <button type="button" id="btn-next" hidden>다음 상황</button>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>

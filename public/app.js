@@ -26,6 +26,10 @@ let stuckWhy = ''; // 20초를 넘긴 그때 무엇을 기다리고 있었는지
 let noteOpen = false; // "직접 쓰기"를 눌러 사정을 적는 칸이 열려 있다
 let timeOpen = false; // "시각 고르기"를 눌러 시각을 넣는 칸이 열려 있다
 let critAskId = null; // 승인/거절할 수 있는 "오늘 기준" 제안의 번호
+let ruleAskId = null; // 승인/거절할 수 있는 "내 규칙" 제안의 번호
+const announced = new Set(); // 이미 알린 일의 번호 (같은 일은 한 번만 알린다)
+const closed = new Set(); // 배너에서 닫은 일의 번호
+let swReg = null; // 시스템 알림을 띄울 서비스 워커
 let focusKind = ''; // 마지막으로 누른 바로가기 칩의 종류 (한 길이 여러 종류일 때, [이 길로 가기]가 어느 기준이 될지 정한다)
 
 const LOADING_MAX_MS = 20000; // 어떤 경우에도 로딩은 이보다 길지 않게
@@ -274,7 +278,9 @@ function start(nextScreen, nextMode) {
   if (screen !== 'trip') renderMap(null); // 학교 화면에는 지도가 없다
   $('screen-school').hidden = screen !== 'school';
   $('btn-next').hidden = true;
+  $('btn-practice').hidden = true;
   $('btn-save-home').hidden = true;
+  renderNotices(null);
   $('q').value = '';
   renderAgentCard(null);
   setText($('message'), '');
@@ -299,6 +305,11 @@ function renderAgentCard(card) {
   $('agent-compare').replaceChildren(...rows.map((row) => compareRow(row, longest)));
   setText($('agent-reason'), card.reason);
   setText($('agent-note'), card.note);
+  setText($('agent-ruled'), card.ruled);
+  // 거절한 뒤: 이유를 버튼으로 고른다. 서버에는 이유의 코드만 간다.
+  const reasons = card.reasons || [];
+  $('agent-reasons').hidden = reasons.length === 0;
+  $('agent-reason-chips').replaceChildren(...reasons.map((r) => chip(r.label, '', () => tripPost('/api/trip/reject-reason', { proposalId: card.id, reason: r.code }))));
   $('agent-buttons').hidden = !card.canDecide;
   $('btn-approve').textContent = card.approveText;
   $('btn-reject').textContent = card.rejectText;
@@ -531,7 +542,7 @@ function tripAgentCard(a, view) {
   const compare = a.decision === 'approved' ? [] : tripCompare(view, p ? [p] : a.candidates, Boolean(p));
   const candidates = compare.length > 0 ? [] : a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${gainText(c.gainMin)}) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m${c.fare ? ` · ${c.fare}` : ''}`);
   const rejected = ((p || keep || {}).rejected || []).map((r) => `"${r.label}"을 고르지 않은 이유: ${r.reason}`);
-  const card = { id: a.id, running, compare, canDecide: false, approveText: '이 길로 바꾸기', rejectText: '그대로 가기', reason: '', note: '', result: '', details: [] };
+  const card = { id: a.id, running, compare, canDecide: false, approveText: '이 길로 바꾸기', rejectText: '그대로 가기', reason: '', note: '', result: '', details: [], ruled: a.ruled || '', reasons: a.reasons || [] };
   if (running) {
     card.title = 'Agent가 더 빠른 길을 견주고 있어요…';
     card.details = candidates;
@@ -542,7 +553,7 @@ function tripAgentCard(a, view) {
     card.details = [...(compare.length > 0 ? [] : [`${p.time} 예상 · 환승 ${p.transfers}번 · 걷기 ${p.walkM}m${p.fare ? ` · ${p.fare}` : ''}`]), ...rejected, `Agent가 걸린 시간 ${a.seconds}초`];
     card.canDecide = !a.decision;
     if (a.decision === 'approved') card.result = '승인했어요. 계획을 이 길로 바꿨습니다.';
-    if (a.decision === 'rejected') card.result = '그대로 가기로 했어요. 계획은 바뀌지 않았습니다.';
+    if (a.decision === 'rejected') card.result = `그대로 가기로 했어요. 계획은 바뀌지 않았습니다.${a.reason ? ` (이유: ${a.reason})` : ''}`;
   } else if (keep) {
     card.title = 'Agent의 의견: 지금 길 그대로 가기';
     card.reason = keep.reason;
@@ -695,6 +706,8 @@ function renderTrip(view) {
   $('notes').replaceChildren(...(card ? view.notes || [] : []).map((text) => el('p', '', text)));
   setText($('foot'), (view.foot || []).join(' · '));
 
+  renderNotices(view);
+  $('btn-practice').hidden = !(view.replay && card && items.length === 0); // 재생에서만: 시연 흐름과 따로 거절에서 배우기를 본다
   renderOptions(card && items.length === 0 ? view.options : null);
   renderPrefs(view, items.length > 0 || picking);
 
@@ -772,7 +785,7 @@ function renderPrefs(view, hide) {
   if (!p || hide) return;
   // 지금 기준: 사람이 고른 길의 종류. 가장 빠른 길로 가는 중이면 보이지 않는다
   const now = view.options ? view.options.criterion : '';
-  setText($('skipped'), view.skipped);
+  setText($('skipped'), [view.skipped, view.ruled].filter(Boolean).join(' · '));
   $('now-crit').hidden = !now;
   $('now-crit-text').textContent = now;
   // 오늘만 쓰는 기준 배지와 [되돌리기]
@@ -811,6 +824,36 @@ function renderPrefs(view, hide) {
       pollTimer = setTimeout(loadTrip, AGENT_POLL_MS);
     }
   }
+  // 내 규칙을 만들자는 제안: 승인해야만 생긴다. 문장은 AI가, 어떤 규칙인지는 코드가 정한다
+  const rule = p.ruleAsk;
+  ruleAskId = null;
+  $('rule-ask').hidden = !rule;
+  if (rule) {
+    const running = rule.status === 'running';
+    setText($('rule-ask-text'), running ? 'Agent가 거절한 이유를 보고 규칙을 물어보려고 해요…' : rule.text);
+    setText($('rule-ask-rule'), `규칙: ${rule.rule}`);
+    setText($('rule-ask-result'), rule.decision === 'approved' ? '승인했어요. 아래 "내 규칙"에 더했습니다.' : rule.decision === 'rejected' ? '거절했어요. 규칙은 생기지 않았고, 7일 동안 다시 묻지 않습니다.' : '');
+    const canDecide = !running && !rule.decision;
+    $('rule-ask-buttons').hidden = !canDecide;
+    $('btn-rule-approve').disabled = deciding;
+    $('btn-rule-reject').disabled = deciding;
+    if (canDecide) ruleAskId = rule.id;
+    if (running) {
+      clearTimeout(pollTimer);
+      pollTimer = setTimeout(loadTrip, AGENT_POLL_MS);
+    }
+  }
+  // 내 규칙 목록: 언제든 지울 수 있다
+  const mine = p.rules || [];
+  $('my-rules').hidden = mine.length === 0;
+  $('rules-list').replaceChildren(...mine.map((r) => {
+    const li = el('li', '', '');
+    const del = el('button', 'link', '지우기');
+    del.type = 'button';
+    del.addEventListener('click', () => tripPost('/api/trip/rules/remove', { key: r.key }));
+    li.append(el('span', '', r.label), del);
+    return li;
+  }));
   // 몇 시까지?
   const d = p.deadline;
   const pick = (choice) => {
@@ -830,19 +873,89 @@ function renderPrefs(view, hide) {
   $('time-form').hidden = !timeOpen;
 }
 
-// "오늘 기준" 제안을 승인하거나 거절한다. 기록과 확인은 서버가 한다(길 제안과 같은 승인 코드).
-async function decideCriteria(decision) {
-  if (deciding || !critAskId) return;
+// "오늘 기준" 제안과 "내 규칙" 제안을 승인하거나 거절한다. 기록과 확인은 서버가 한다(길 제안과 같은 승인 코드).
+const decideCriteria = (decision) => decideAsk(critAskId, decision);
+const decideRule = (decision) => decideAsk(ruleAskId, decision);
+async function decideAsk(id, decision) {
+  if (deciding || !id) return;
   deciding = true;
-  $('btn-crit-approve').disabled = true;
-  $('btn-crit-reject').disabled = true;
+  for (const b of ['btn-crit-approve', 'btn-crit-reject', 'btn-rule-approve', 'btn-rule-reject']) $(b).disabled = true;
   try {
-    await request('/api/decision', { mode: tripMode(), proposalId: critAskId, decision });
+    await request('/api/decision', { mode: tripMode(), proposalId: id, decision });
   } catch {
     // 보내지 못하면 다시 불러올 때 버튼이 그대로 나온다.
   }
   deciding = false;
   loadTrip();
+}
+
+// ── 먼저 말 걸기 ──
+// 서버가 "알릴 일"을 이름 없는 글로 보낸다(위치, 역, 정류장 이름이 없다). 화면은 배너, 탭 제목, 진동, (허락했으면) 시스템 알림으로 알린다.
+// 같은 일은 한 번만 알린다. 알림에서는 승인할 수 없다. 화면으로 와서 승인한다.
+const TITLE = '길 안내';
+
+function renderNotices(view) {
+  const list = (view && view.notices) || [];
+  for (const n of list) {
+    if (announced.has(n.id)) continue;
+    announced.add(n.id);
+    try {
+      if (navigator.vibrate) navigator.vibrate(200); // 되는 기기에서만
+    } catch {
+      // 진동을 못 해도 괜찮다.
+    }
+    systemNotify(n);
+  }
+  const open = list.filter((n) => !closed.has(n.id));
+  $('notice').hidden = open.length === 0;
+  $('notice-text').textContent = open.length === 0 ? '' : open.length === 1 ? open[0].text : `${open[0].text} (알림 ${open.length}개)`;
+  $('notice').dataset.kind = open.length > 0 ? open[0].kind : '';
+  document.title = open.length > 0 ? `(${open.length}) ${TITLE}` : TITLE;
+  setText($('quiet-text'), view && view.quiet);
+  $('quiet').hidden = !(view && view.quiet);
+  renderNotifyRow(Boolean(view && view.card));
+}
+
+// 시스템 알림: "알림 켜기"로 허락했을 때만 보낸다. 글은 서버가 보낸 그대로(이름 없음)이고 버튼은 없다.
+async function systemNotify(n) {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return;
+  const options = { body: n.text, tag: n.id, icon: '/icons/icon-192.png' };
+  try {
+    const reg = swReg || (navigator.serviceWorker ? await navigator.serviceWorker.getRegistration() : null);
+    if (reg && reg.showNotification) await reg.showNotification(TITLE, options);
+    else new Notification(TITLE, options).onclick = () => window.focus();
+  } catch {
+    // 시스템 알림을 못 띄워도 화면의 배너는 그대로 있다.
+  }
+}
+
+function renderNotifyRow(show) {
+  const supported = 'Notification' in window;
+  const state = supported ? Notification.permission : 'none';
+  $('notify').hidden = !show;
+  $('btn-notify').hidden = state !== 'default';
+  $('notify-text').textContent = {
+    none: '이 브라우저는 시스템 알림을 띄울 수 없어 화면의 배너로만 알립니다.',
+    default: '새 제안이 생기면 시스템 알림으로도 알려 드릴까요?',
+    granted: '시스템 알림이 켜져 있습니다. 이 화면이 열려 있는 동안만 알립니다.',
+    denied: '브라우저 설정에서 알림이 막혀 있어 화면의 배너로만 알립니다.',
+  }[state];
+}
+
+// "알림 켜기"를 눌렀을 때만 권한을 묻는다. 서비스 워커는 알림을 띄우는 데만 쓴다(캐시와 요청 가로채기 없음).
+async function enableNotify() {
+  if (!('Notification' in window)) return;
+  try {
+    if (navigator.serviceWorker) swReg = await navigator.serviceWorker.register('/sw.js');
+  } catch {
+    // 서비스 워커가 없어도 되는 브라우저에서는 그냥 알림을 쓴다.
+  }
+  try {
+    await Notification.requestPermission();
+  } catch {
+    // 묻지 못하면 그대로 둔다.
+  }
+  renderNotifyRow(true);
 }
 
 // ── 지도 ──
@@ -1023,6 +1136,24 @@ $('btn-origin-cancel').addEventListener('click', () => {
   searchTarget = 'dest';
   $('q').value = '';
   if (tripView) renderTrip({ ...tripView, results: null, searchMessage: null });
+});
+// 이미 허락해 둔 브라우저에서는 서비스 워커만 다시 붙인다. 권한은 여기서 묻지 않는다.
+if ('Notification' in window && Notification.permission === 'granted' && navigator.serviceWorker) {
+  navigator.serviceWorker.register('/sw.js').then((reg) => { swReg = reg; }, () => {});
+}
+$('btn-rule-approve').addEventListener('click', () => decideRule('approved'));
+$('btn-rule-reject').addEventListener('click', () => decideRule('rejected'));
+$('btn-practice').addEventListener('click', () => tripPost('/api/trip/replay/practice', {}));
+$('btn-notify').addEventListener('click', enableNotify);
+$('btn-notice-close').addEventListener('click', () => {
+  for (const n of (tripView && tripView.notices) || []) closed.add(n.id);
+  renderNotices(tripView);
+});
+$('btn-notice-quiet').addEventListener('click', () => tripPost('/api/trip/quiet', { on: true }));
+$('btn-quiet-off').addEventListener('click', () => tripPost('/api/trip/quiet', { on: false }));
+$('btn-notice-see').addEventListener('click', () => {
+  const target = $('notice').dataset.kind === 'proposal' ? $('agent') : $('card');
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
 $('btn-fastest').addEventListener('click', () => tripPost('/api/trip/pick', { kind: 'fast' }));
 $('btn-revert').addEventListener('click', () => tripPost('/api/trip/criteria/revert', {}));

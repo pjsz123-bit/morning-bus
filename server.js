@@ -16,6 +16,8 @@ const trip = require('./lib/trip');
 const tripAgent = require('./lib/trip-agent');
 const criteria = require('./lib/criteria');
 const criteriaAgent = require('./lib/criteria-agent');
+const rules = require('./lib/rules');
+const ruleAgent = require('./lib/rule-agent');
 const places = require('./lib/places');
 const odsay = require('./lib/odsay');
 
@@ -33,6 +35,8 @@ const FILES = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/map.js': ['map.js', 'text/javascript; charset=utf-8'],
   '/net.js': ['net.js', 'text/javascript; charset=utf-8'],
+  // 시스템 알림을 띄우는 데만 쓰는 아주 작은 서비스 워커. 파일을 저장(캐시)하지 않고 요청을 가로채지 않는다.
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   // 지도 라이브러리 Leaflet 1.9.4 (public/vendor/leaflet/ 에 파일로 둔다. 밖에서 불러오지 않는다)
   '/vendor/leaflet/leaflet.js': ['vendor/leaflet/leaflet.js', 'text/javascript; charset=utf-8'],
   '/vendor/leaflet/leaflet.css': ['vendor/leaflet/leaflet.css', 'text/css; charset=utf-8'],
@@ -66,6 +70,8 @@ const state = {
   liveAgentHistory: [], // 실시간 등교 모드에서 Agent가 돈 버스와 시각 [{ routeNo, busAtMin, atMs }]
   liveAgentHold: null, // Agent를 다시 돌리지 않은 이유 ('same' | 'cooldown')
   trip: { live: newTripState(), replay: newTripState() },
+  replayRules: rules.memoryStore(), // 재생 모드의 "내 규칙"은 메모리에만 둔다. 실제 규칙 파일은 건드리지 않는다
+  noticeSeq: 0, // 알림 번호 (같은 일은 한 번만 알리려고 붙인다)
 };
 
 // 목적지까지 가는 길의 상태. 위치와 검색 결과는 여기(메모리)에만 두고 기록에 남기지 않는다.
@@ -96,6 +102,10 @@ function newTripState() {
     today: null, // 오늘만 쓰는 기준 { criterion, walkMaxM, transferMax, day }. 사람이 승인한 뒤에만 생긴다
     criteriaRun: null, // 오늘 사정을 기준으로 바꾸는 Agent 실행
     deadline: null, // 약속 시각 { at(nowMin 과 같은 눈금), choice, clockMin }
+    ruled: 0, // 내 규칙 때문에 후보에서 뺀 길의 수
+    ruleRun: null, // 거절이 쌓여 규칙을 만들자고 묻는 Agent 실행
+    quietUntil: 0, // "30분 동안 조용히": 이 시각까지는 먼저 알리지 않는다
+    seen: { deadline: null, deadlineNotice: null, ended: false, endedNotice: null }, // 먼저 알릴 일이 "새로 생겼는지" 보려고 지난 상태를 기억한다
     message: null,
     retryAt: 0, // 오류 뒤에 이 시각까지는 다시 부르지 않는다
     source: null,
@@ -113,6 +123,7 @@ const deps = {
   searchStations: odsay.searchStations,
   searchTrainStations: odsay.searchTrainStations,
   placesFile: places.FILE,
+  rulesFile: rules.FILE, // 실시간의 "내 규칙" (data/private/)
   homeFile: places.LEGACY_HOME_FILE, // 예전에 저장한 집 위치 (places.json 이 없을 때만 읽는다)
   now: () => Date.now(),
   // 휴대폰에서 열기: PHONE=1 로 켰을 때만 Cloudflare quick tunnel 주소로 온 요청을 받는다. 평소에는 내 컴퓨터 주소만 받는다.
@@ -268,7 +279,7 @@ const modeOf = (body) => (body && Object.hasOwn(state.agent, String(body.mode)) 
 function findRun(body) {
   const mode = modeOf(body);
   const tripKind = mode === 'trip' ? 'live' : mode === 'trip-replay' ? 'replay' : null;
-  const runs = [state.agent[mode], tripKind ? state.trip[tripKind].criteriaRun : null];
+  const runs = [state.agent[mode], tripKind ? state.trip[tripKind].criteriaRun : null, tripKind ? state.trip[tripKind].ruleRun : null];
   return runs.find((run) => run && run.status === 'done' && run.proposal && body && run.id === body.proposalId) || null;
 }
 
@@ -303,6 +314,7 @@ function decide(body) {
   }
   run.decision = body.decision;
   if (body.decision === 'approved') changePlan(body);
+  else if (run.onReject) run.onReject();
   return { status: 200, body: { ok: true } };
 }
 
@@ -320,10 +332,54 @@ function activeCriteria(kind) {
 
 // 찾아 둔 길(st.routes)을 지금 기준과 약속 시각으로 따진다. 길찾기를 새로 부르지 않는다.
 //   처음이면 기준에 가장 맞는 길을 계획으로 삼는다. 계획이 있으면 계획은 그대로 두고, 기준에 맞는 후보가 있을 때만 Agent를 시작한다.
-function tripEvaluate(kind) {
+const rulesStore = (kind) => (kind === 'live' ? rules.fileStore(deps.rulesFile) : state.replayRules);
+
+// 먼저 알릴 일이 새로 생겼는지 본다: 약속 시각이 빠듯함·늦음으로 바뀜, 막차 경고가 생김. (새 제안은 tripNotices 가 Agent 실행을 보고 안다)
+//   silent: 내가 방금 약속 시각을 직접 정한 경우. 화면에서 바로 보이므로 알리지 않고 상태만 기억한다.
+function noteChanges(kind, silent = false) {
+  const st = state.trip[kind];
+  if (!st.shown) return;
+  const spare = st.deadline ? criteria.margin(st.deadline.at, st.foundNowMin + st.shown.minutes) : null;
+  const status = spare && spare.status !== 'ok' ? spare.status : null;
+  if (status !== st.seen.deadline) st.seen.deadlineNotice = status && !silent ? { id: `deadline:${++state.noticeSeq}`, status } : null;
+  st.seen.deadline = status;
+  const ended = Boolean(st.shown.route.ended);
+  if (ended !== st.seen.ended) st.seen.endedNotice = ended ? { id: `lastride:${++state.noticeSeq}` } : null;
+  st.seen.ended = ended;
+}
+
+// 지금 먼저 알릴 일들. 글에는 위치, 역, 정류장, 노선 이름을 넣지 않는다. 알림에서는 승인할 수 없고, 화면으로 와서 승인한다.
+const QUIET_MIN = 30;
+const NOTICE_TEXT = {
+  faster: '더 빠른 길을 찾았어요. 확인해 주세요.',
+  better: '내 기준에 더 맞는 길을 찾았어요. 확인해 주세요.',
+  tight: '약속 시각이 빠듯해졌어요. 확인해 주세요.',
+  late: '약속 시각에 늦을 것 같아요. 확인해 주세요.',
+  lastride: '막차가 끊겼을 수 있어요. 운행 시간을 확인해 주세요.',
+};
+function tripNotices(kind) {
+  const st = state.trip[kind];
+  if (deps.now() < st.quietUntil || !st.shown) return [];
+  const list = [];
+  const run = state.agent[tripMode(kind)];
+  if (run && run.kind === 'trip' && run.status === 'done' && run.proposal && !run.decision) {
+    list.push({ id: `proposal:${run.id}`, kind: 'proposal', text: run.proposal.candidate.gainMin > 0 ? NOTICE_TEXT.faster : NOTICE_TEXT.better });
+  }
+  if (st.seen.deadlineNotice) list.push({ id: st.seen.deadlineNotice.id, kind: 'deadline', text: NOTICE_TEXT[st.seen.deadlineNotice.status] });
+  if (st.seen.endedNotice) list.push({ id: st.seen.endedNotice.id, kind: 'lastride', text: NOTICE_TEXT.lastride });
+  return list;
+}
+
+function tripEvaluate(kind, { silent = false } = {}) {
+  evaluateRoutes(kind);
+  noteChanges(kind, silent);
+}
+
+function evaluateRoutes(kind) {
   const st = state.trip[kind];
   const mode = tripMode(kind);
   st.filtered = 0;
+  st.ruled = 0;
   if (!st.routes || st.routes.length === 0) return;
   const c = activeCriteria(kind);
   const nowMin = st.foundNowMin;
@@ -335,7 +391,8 @@ function tripEvaluate(kind) {
     state.agent[mode] = null;
     return;
   }
-  const found = criteria.candidates(st.plan, st.routes, nowMin, c, { deadlineAt });
+  const found = criteria.candidates(st.plan, st.routes, nowMin, c, { deadlineAt, rules: rules.active(rulesStore(kind)) }); // 지금 기준과 내 규칙을 함께 적용한다
+  st.ruled = found.ruled;
   st.shown = { minutes: found.current.minutes, route: found.current.route };
   st.filtered = found.filtered;
   st.filteredWhy = found.filteredWhy;
@@ -448,7 +505,7 @@ async function tripAdvance(kind, point, nowMin, clockMin, search, accuracyM = 0)
   tripEvaluate(kind); // 처음이면 기준에 가장 맞는 길을 계획으로, 아니면 기준에 맞는 후보가 있을 때만 Agent
 }
 
-function startTripAgent(kind, { current, list, margin }, nowMin, c) {
+function startTripAgent(kind, { current, list, margin, ruled }, nowMin, c) {
   const deadlineAt = state.trip[kind].deadline ? state.trip[kind].deadline.at : null;
   // AI에게는 기준 이름과 코드가 계산한 여유만 글로 넘긴다.
   const context = {
@@ -459,6 +516,8 @@ function startTripAgent(kind, { current, list, margin }, nowMin, c) {
   const mode = tripMode(kind);
   const run = {
     id: crypto.randomUUID(), kind: 'trip', mode, status: 'running', steps: [], proposal: null, keep: null, failure: null, decision: null, totalMs: null,
+    ruled, // 내 규칙 때문에 뺀 길의 수
+    reason: null, // 거절한 이유(코드)
     candidates: list.map((c) => ({ id: c.id, ...trip.summary(c.route), gainMin: c.gainMin, fareDiff: c.fareDiff || '' })),
     from: trip.summary(current.route, current.minutes), // 기록에는 노선, 시간, 환승, 걷는 거리만 남긴다
     to: null,
@@ -487,6 +546,8 @@ function startTripAgent(kind, { current, list, margin }, nowMin, c) {
   });
 }
 
+const ruledText = (n) => (n > 0 ? `내 규칙 때문에 길 ${n}개를 뺐습니다` : '');
+
 // 화면에 보낼 때: 걸리는 시간과 요금을 글로 바꾼다. ("요금 3,400원", 모르면 빈 글)
 const withTime = (c) => ({ ...c, time: trip.duration(c.minutes), fare: trip.fareText(c.fare, c.fareCalc) });
 
@@ -501,6 +562,10 @@ function presentTripAgent(run) {
     decision: run.decision,
     seconds: run.totalMs === null ? null : Math.round(run.totalMs / 100) / 10,
     keep: run.keep,
+    ruled: ruledText(run.ruled),
+    // 거절한 뒤에 이유를 버튼으로 묻는다. 글은 받지 않는다.
+    reasons: run.decision === 'rejected' && !run.reason ? rules.REASONS : null,
+    reason: run.reason ? rules.REASONS.find((r) => r.code === run.reason).label : '',
     proposal: p && { byAi: p.byAi, id: p.id, ...withTime(trip.summary(p.candidate.route)), gainMin: p.candidate.gainMin, fareDiff: p.candidate.fareDiff || '', reason: p.reason, rejected: p.rejected },
   };
 }
@@ -601,11 +666,24 @@ function tripView(kind) {
   if (st.source === 'sample') out.notes.push('만드는 동안 쓰는 저장된 응답입니다. 지금 위치에서 찾은 길이 아닙니다.');
   const run = state.agent[mode];
   if (run) out.agent = presentTripAgent(run);
+  else if (st.shown && st.ruled > 0) out.ruled = ruledText(st.ruled); // 제안 카드가 없을 때(남은 후보가 없을 때)는 기준 아래에 적는다
+  // 먼저 말 걸기: 화면이 배너, 탭 제목, 진동, (허락했으면) 시스템 알림으로 알린다.
+  out.notices = tripNotices(kind);
+  if (deps.now() < st.quietUntil) out.quiet = `${trip.clock(kstMinOfDay(st.quietUntil))}까지 조용히 하는 중`;
   // 내 기준, 오늘 사정, 약속 시각 (목적지를 고른 뒤에 보여 준다)
   if (st.dest) {
     const active = activeCriteria(kind);
     const ask = st.criteriaRun;
+    const ruleAsk = st.ruleRun;
     out.prefs = {
+      // 내 규칙: 승인해서 생긴 규칙들. 언제든 지울 수 있다.
+      rules: rules.active(rulesStore(kind)).map((key) => ({ key, label: criteria.RULES[key].label })),
+      ruleAsk: ruleAsk && {
+        id: ruleAsk.id, status: ruleAsk.status, decision: ruleAsk.decision,
+        seconds: ruleAsk.totalMs === null ? null : Math.round(ruleAsk.totalMs / 100) / 10,
+        text: ruleAsk.proposal ? ruleAsk.proposal.text : '', // 문장은 AI가 쓴다
+        rule: criteria.RULES[ruleAsk.key].label, // 어떤 규칙인지는 코드가 정한 그대로 함께 보여 준다
+      },
       today: st.today ? `오늘 기준: ${criteria.describe(active)}` : '',
       situations: criteria.SITUATIONS,
       noteMax: criteria.NUM.noteMax,
@@ -613,6 +691,7 @@ function tripView(kind) {
         id: ask.id, status: ask.status, decision: ask.decision, failure: ask.failure,
         seconds: ask.totalMs === null ? null : Math.round(ask.totalMs / 100) / 10,
         text: ask.proposal ? `이렇게 이해했어요: ${criteria.describe(ask.proposal)}. 오늘만 이 기준으로 찾을까요?` : '',
+        note: ask.fallback ? 'AI의 답이 이 사정에 고를 수 있는 기준을 벗어나서, 정해 둔 기준을 썼습니다.' : '',
       },
       deadline: { choice: st.deadline ? st.deadline.choice : 'none', clock: st.deadline ? `${trip.clock(st.deadline.clockMin)}까지` : '' },
     };
@@ -635,13 +714,14 @@ function replayTripStep() {
 
 function resetTrip(kind) {
   state.trip[kind] = newTripState();
+  if (kind === 'replay') state.replayRules = rules.memoryStore(); // 재생을 처음부터 다시 하거나 목적지를 바꾸면 연습으로 만든 규칙도 지운다 (시연 흐름에 섞이지 않게)
   state.agent[tripMode(kind)] = null;
 }
 
 // 길에 관한 것만 처음으로 돌린다. (목적지, 출발 위치, 검색 결과는 그대로)
 function clearRoute(kind) {
   const st = state.trip[kind];
-  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here, today: st.today, criteriaRun: st.criteriaRun, deadline: st.deadline };
+  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here, today: st.today, criteriaRun: st.criteriaRun, deadline: st.deadline, ruleRun: st.ruleRun, quietUntil: st.quietUntil };
   state.trip[kind] = { ...newTripState(), ...keep };
   state.agent[tripMode(kind)] = null;
 }
@@ -852,8 +932,9 @@ function tellSituation(body) {
   const mode = tripMode(kind);
   const note = typeof (body && body.note) === 'string' ? criteriaAgent.cleanNote(body.note) : '';
   if (!note) return { status: 400, body: { ok: false, text: '오늘 사정을 한 줄로 적어 주세요.' } };
+  const allowed = criteria.allowedFor(note); // 칩이면 그 칩에 고를 수 있는 기준만. 직접 쓴 글이면 제한 없음
   const run = {
-    id: crypto.randomUUID(), kind: 'criteria', mode, status: 'running', proposal: null, failure: null, decision: null, totalMs: null,
+    id: crypto.randomUUID(), kind: 'criteria', mode, status: 'running', proposal: null, failure: null, decision: null, totalMs: null, fallback: false,
     from: { criteria: criteria.describe(activeCriteria(kind)) },
     to: null,
     apply: () => {
@@ -862,7 +943,7 @@ function tellSituation(body) {
     },
   };
   st.criteriaRun = run;
-  criteriaAgent.run({ note, mode }, {
+  criteriaAgent.run({ note, mode, allowed }, {
     askAi: deps.askAi,
     logFile: path.join(deps.outputDir, 'agent.jsonl'),
     timeoutMs: deps.agentTimeoutMs,
@@ -871,6 +952,7 @@ function tellSituation(body) {
     run.proposal = result.proposal;
     run.failure = result.failure;
     run.totalMs = result.totalMs;
+    run.fallback = Boolean(result.fallback);
     if (result.proposal) run.to = { criteria: criteria.describe(result.proposal) };
   }, () => {
     run.failure = 'Agent를 실행하지 못했습니다';
@@ -878,6 +960,93 @@ function tellSituation(body) {
     run.status = 'done';
   });
   return { status: 200, body: tripView(kind) };
+}
+
+// ── 거절에서 배우기 ──
+
+// 거절한 이유(버튼의 코드)를 받는다. 승인 기록에 코드만 남긴다. 같은 이유가 7일 안에 두 번 쌓이면 규칙을 물어본다.
+function rejectReason(body) {
+  const kind = kindOfBody(body);
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
+  const run = state.agent[mode];
+  if (!rules.isReason(body && body.reason)) return { status: 400, body: { ok: false, text: '고를 수 없는 이유입니다.' } };
+  if (!run || run.kind !== 'trip' || run.id !== body.proposalId || run.decision !== 'rejected') return { status: 404, body: { ok: false, text: '거절한 제안이 아닙니다.' } };
+  if (run.reason) return { status: 409, body: { ok: false, text: '이미 이유를 골랐습니다.' } };
+  run.reason = body.reason;
+  approval.recordNote({ kind: 'reason', proposalId: run.id, mode, reason: body.reason }, approvalLog());
+  const key = rules.addRejection(rulesStore(kind), body.reason, deps.now());
+  const pending = st.ruleRun && !st.ruleRun.decision;
+  if (key && !pending) startRuleAgent(kind, key);
+  return { status: 200, body: tripView(kind) };
+}
+
+// 규칙을 만들자고 묻는다. 어떤 규칙인지는 코드가 정했고(key), AI는 묻는 문장만 쓴다. 승인 전에는 규칙이 생기지 않는다.
+function startRuleAgent(kind, key) {
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
+  const store = rulesStore(kind);
+  const labels = rules.active(store).map((k) => criteria.RULES[k].label);
+  const run = {
+    id: crypto.randomUUID(), kind: 'rule', mode, status: 'running', key, proposal: null, failure: null, decision: null, totalMs: null,
+    from: { rules: labels },
+    to: { rules: [...labels, criteria.RULES[key].label] },
+    apply: () => {
+      rules.addRule(store, key, deps.now());
+      tripEvaluate(kind);
+    },
+    onReject: () => rules.decline(store, key, deps.now()), // 7일 동안 같은 규칙을 다시 묻지 않는다
+  };
+  st.ruleRun = run;
+  ruleAgent.run({ key, mode }, {
+    askAi: deps.askAi,
+    logFile: path.join(deps.outputDir, 'agent.jsonl'),
+    timeoutMs: deps.agentTimeoutMs,
+    runId: run.id,
+  }).then((result) => {
+    run.proposal = result.proposal;
+    run.totalMs = result.totalMs;
+  }, () => {
+    run.proposal = { key, text: criteria.RULES[key].ask, byAi: false };
+  }).finally(() => {
+    run.status = 'done';
+  });
+}
+
+// "내 규칙"에서 지우기: 사람이 직접 하는 일이라 승인이 필요 없다. 지웠다는 기록을 남긴다.
+function removeRule(body) {
+  const kind = kindOfBody(body);
+  const key = body && body.key;
+  if (!criteria.isRule(key)) return { status: 400, body: { ok: false, text: '지울 수 없는 규칙입니다.' } };
+  if (rules.removeRule(rulesStore(kind), key)) {
+    approval.recordNote({ kind: 'rule-removed', by: '사람이 지움', mode: tripMode(kind), rule: criteria.RULES[key].label }, approvalLog());
+    tripEvaluate(kind);
+  }
+  return { status: 200, body: tripView(kind) };
+}
+
+// "30분 동안 조용히" / "다시 알리기"
+function setQuiet(body) {
+  const kind = kindOfBody(body);
+  state.trip[kind].quietUntil = body && body.on === false ? 0 : deps.now() + QUIET_MIN * 60 * 1000;
+  return { status: 200, body: tripView(kind) };
+}
+
+// 재생의 "거절 연습": 시연 흐름과 따로, 마지막 상황(급행버스가 생김)을 처음 계획으로 다시 만들어 Agent의 제안을 다시 받는다.
+// 누를 때마다 새 제안이 나오므로 "거절 → 이유 → 두 번째 거절 → 규칙 제안 → 승인"을 볼 수 있다. 재생의 규칙은 메모리에만 있다.
+async function replayPractice() {
+  const st0 = state.trip.replay;
+  if (!st0.dest) return { status: 400, body: { ok: false, text: '목적지를 먼저 골라 주세요.' } };
+  const pending = state.agent['trip-replay'];
+  if (pending && (pending.status === 'running' || (pending.proposal && !pending.decision))) return { status: 200, body: tripView('replay') }; // 보던 제안을 먼저 결정한다
+  clearRoute('replay');
+  const st = state.trip.replay;
+  Object.assign(st, { base: criteria.DEFAULT, today: null, criteriaRun: null, deadline: null });
+  st.index = 0;
+  await replayTripStep();
+  st.index = replayTrip.frames.length - 1;
+  await replayTripStep();
+  return { status: 200, body: tripView('replay') };
 }
 
 // "몇 시까지?": 상관없음 / 30분 뒤 / 1시간 뒤 / 시각 고르기("HH:MM"). 여유는 코드가 계산한다.
@@ -900,7 +1069,7 @@ function setDeadline(body) {
     after = (h * 60 + m - clockNow + 1440) % 1440; // 이미 지난 시각이면 내일의 그 시각
   } else return { status: 400, body: { ok: false, text: '고를 수 없는 시각입니다.' } };
   if (after !== null) st.deadline = { at: Math.floor(nowMin) + after, choice, clockMin: (clockNow + after) % 1440 };
-  tripEvaluate(kind);
+  tripEvaluate(kind, { silent: true }); // 내가 방금 정한 것은 화면에 바로 보이므로 따로 알리지 않는다
   return { status: 200, body: tripView(kind) };
 }
 
@@ -1131,7 +1300,11 @@ const server = http.createServer(async (req, res) => {
         const result = await run(body);
         return sendJson(res, result.status, result.body);
       }
-      const prefs = { '/api/trip/pick': pickRoute, '/api/trip/criteria/revert': revertCriteria, '/api/trip/situation': tellSituation, '/api/trip/deadline': setDeadline }[url.pathname];
+      if (url.pathname === '/api/trip/replay/practice') {
+        const result = await replayPractice();
+        return sendJson(res, result.status, result.body);
+      }
+      const prefs = { '/api/trip/reject-reason': rejectReason, '/api/trip/rules/remove': removeRule, '/api/trip/quiet': setQuiet, '/api/trip/pick': pickRoute, '/api/trip/criteria/revert': revertCriteria, '/api/trip/situation': tellSituation, '/api/trip/deadline': setDeadline }[url.pathname];
       if (prefs) {
         const result = prefs(body);
         return sendJson(res, result.status, result.body);
@@ -1150,9 +1323,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (url.pathname === '/api/trip/reset') { // 목적지를 지우고 검색 화면으로
         const kind = kindOfBody(body);
-        const { origin, usage, here, today } = state.trip[kind]; // 승인한 오늘 기준은 목적지를 바꿔도 그대로 둔다
+        const { origin, usage, here, today, ruleRun, quietUntil } = state.trip[kind]; // 승인한 오늘 기준은 목적지를 바꿔도 그대로 둔다
         resetTrip(kind);
-        Object.assign(state.trip[kind], { origin, usage, here, today });
+        Object.assign(state.trip[kind], { origin, usage, here, today, ruleRun, quietUntil });
         return sendJson(res, 200, tripView(kind));
       }
       if (url.pathname === '/api/decision') {

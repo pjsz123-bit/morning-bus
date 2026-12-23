@@ -155,6 +155,7 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
     session = null;
     app.deps.outputDir = dir;
     app.deps.placesFile = path.join(dir, 'places.json');
+    app.deps.rulesFile = path.join(dir, 'my-rules.json'); // 실제 규칙 파일을 건드리지 않는다
     app.deps.homeFile = path.join(dir, 'home.json');
     app.deps.now = () => clock;
     aiCalls = [];
@@ -300,7 +301,12 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
     assert.equal(js.match(/\bfetch\(/g).length, 1);
     assert.match(js, /fetch\(url, \{[^}]*credentials: 'same-origin'[^}]*redirect: 'manual'/);
     assert.match(js, /if \(failure\.go\) window\.location\.replace\('\/'\)/); // 401 이면 번호 입력 화면으로
-    for (const name of ['/app.js', '/map.js', '/net.js', '/login.js']) assert.doesNotMatch((await call('GET', name)).text, /EventSource|serviceWorker|127\.0\.0\.1|localhost/, name);
+    for (const name of ['/app.js', '/map.js', '/net.js', '/login.js']) assert.doesNotMatch((await call('GET', name)).text, /EventSource|127\.0\.0\.1|localhost/, name);
+    // 서비스 워커는 시스템 알림을 띄우는 것 하나(/sw.js)만 app.js 가 붙인다. 그 파일은 요청을 가로채지 않고 파일을 저장하지 않는다(그래서 터널의 요청과 쿠키에 끼어들지 않는다).
+    for (const name of ['/map.js', '/net.js', '/login.js']) assert.doesNotMatch((await call('GET', name)).text, /serviceWorker/, name);
+    assert.deepStrictEqual([...js.matchAll(/serviceWorker\.register\('([^']+)'\)/g)].map((m) => m[1]), ['/sw.js', '/sw.js']);
+    const sw = (await call('GET', '/sw.js')).text.split('\n').filter((line) => !line.trim().startsWith('//')).join('\n');
+    assert.doesNotMatch(sw, /'fetch'|caches|importScripts|\/api\//);
     // 이 서버는 쿠키를 만들거나 지우는 머리글을 보내지 않는다.
     const res = await fetch(`http://${local}/api/trip/state?mode=trip-replay`);
     assert.equal(res.headers.get('set-cookie'), null);

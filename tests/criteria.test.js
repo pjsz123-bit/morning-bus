@@ -244,6 +244,7 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
     app.resetTrip('live');
     app.deps.outputDir = dir;
     app.deps.placesFile = path.join(dir, 'places.json');
+    app.deps.rulesFile = path.join(dir, 'my-rules.json'); // 실제 규칙 파일을 건드리지 않는다
     app.deps.homeFile = path.join(dir, 'home.json');
     app.deps.agentTimeoutMs = 2000;
     clock = Date.parse('2026-12-23T18:00:00+09:00');
@@ -291,7 +292,7 @@ test('서버: 내 기준, 오늘 사정, 약속 시각', async (t) => {
     assert.deepStrictEqual([other.time, other.arrive, other.facts], ['48분', '18:48 도착 예상', ['환승 0번', '걷기 650m', '요금 1,500원부터']]);
     assert.deepStrictEqual(first.options.chips.map((c) => [c.text, c.target]), [['가장 싼 길 · 1,500원부터', 'fare'], ['환승 적은 길 · 0번', 'fare'], ['덜 걷는 길 · 650m', 'fare']]);
     assert.equal(first.options.criterion, '');
-    assert.deepStrictEqual(Object.keys(first.prefs), ['today', 'situations', 'noteMax', 'ask', 'deadline']); // 기준 버튼은 없다
+    assert.deepStrictEqual(Object.keys(first.prefs), ['rules', 'ruleAsk', 'today', 'situations', 'noteMax', 'ask', 'deadline']); // 기준 버튼은 없다
     for (const bad of ['cheapest', '', null, 'constructor']) assert.equal((await post('/api/trip/pick', { mode: R, kind: bad })).status, 400);
     // 좌표는 카드에도 넣지 않는다.
     assert.ok(!JSON.stringify(first.options).includes('10.0'));

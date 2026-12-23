@@ -289,6 +289,7 @@ test('서버', async (t) => {
     app.state.liveAgentHistory = [];
     app.deps.outputDir = dir;
     app.deps.placesFile = path.join(dir, 'places.json');
+    app.deps.rulesFile = path.join(dir, 'my-rules.json'); // 실제 규칙 파일을 건드리지 않는다
     app.deps.homeFile = path.join(dir, 'home.json');
     app.deps.now = () => clock;
     aiCalls = [];
@@ -793,7 +794,7 @@ test('서버: 검색과 다른 도시', async (t) => {
     clock = START; // 앞 시험이 돌린 가짜 시계를 처음으로
     app.resetTrip('replay');
     app.resetTrip('live');
-    Object.assign(app.deps, { outputDir: dir, placesFile: path.join(dir, 'places.json'), homeFile: path.join(dir, 'home.json'), now: () => clock });
+    Object.assign(app.deps, { outputDir: dir, placesFile: path.join(dir, 'places.json'), rulesFile: path.join(dir, 'my-rules.json'), homeFile: path.join(dir, 'home.json'), now: () => clock });
     aiCalls = [];
     app.deps.askAi = async (request) => {
       aiCalls.push(request);

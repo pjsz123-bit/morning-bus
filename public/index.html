@@ -27,6 +27,15 @@
       </div>
     </header>
     <p id="badge" class="replay-badge" hidden>재생 중 · 가상 자료</p>
+    <!-- 먼저 말 걸기: 새 제안, 약속 시각이 빠듯해짐, 막차 경고. 여기서는 승인할 수 없고, 아래 화면에서 승인한다 -->
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden>
+      <p id="notice-text"></p>
+      <div class="notice-buttons">
+        <button type="button" id="btn-notice-see" class="link">보기</button>
+        <button type="button" id="btn-notice-quiet" class="link">30분 동안 조용히</button>
+        <button type="button" id="btn-notice-close" class="link">닫기</button>
+      </div>
+    </div>
 
     <!-- 목적지를 찾아 길을 보는 화면 -->
     <section id="screen-trip">
@@ -72,6 +81,21 @@
             <button type="button" id="btn-crit-approve" class="btn primary">승인</button>
             <button type="button" id="btn-crit-reject" class="btn ghost">거절</button>
           </div>
+        </div>
+        <!-- 거절이 쌓이면 Agent가 규칙을 제안한다. 승인해야만 규칙이 생긴다 -->
+        <div id="rule-ask" class="card agent" hidden>
+          <p class="agent-tag">Agent 제안 · 내 규칙</p>
+          <p id="rule-ask-text" class="agent-reason"></p>
+          <p id="rule-ask-rule" class="agent-note" hidden></p>
+          <p id="rule-ask-result" class="agent-result" hidden></p>
+          <div id="rule-ask-buttons" class="buttons" hidden>
+            <button type="button" id="btn-rule-approve" class="btn primary">승인</button>
+            <button type="button" id="btn-rule-reject" class="btn ghost">거절</button>
+          </div>
+        </div>
+        <div id="my-rules" class="my-rules" hidden>
+          <p class="my-rules-title">내 규칙</p>
+          <ul id="rules-list"></ul>
         </div>
         <div class="deadline-row">
           <span class="deadline-label">몇 시까지?</span>
@@ -168,7 +192,13 @@
       <p id="agent-reason" class="agent-reason" hidden></p>
       <p id="agent-note" class="agent-note" hidden></p>
       <ul id="agent-details" class="agent-details"></ul>
+      <p id="agent-ruled" class="agent-note" hidden></p>
       <p id="agent-result" class="agent-result" hidden></p>
+      <!-- 거절한 이유: 버튼으로만 받는다. 글은 받지 않는다 -->
+      <div id="agent-reasons" class="reasons" hidden>
+        <p class="reasons-title">왜 그대로 가나요?</p>
+        <div id="agent-reason-chips" class="chips small"></div>
+      </div>
       <div id="agent-buttons" class="buttons" hidden>
         <button type="button" id="btn-approve" class="btn primary"></button>
         <button type="button" id="btn-reject" class="btn ghost"></button>
@@ -178,6 +208,9 @@
     <div id="notes" class="notes"></div>
     <p id="foot" class="foot" hidden></p>
     <button type="button" id="btn-save-home" class="btn ghost wide" hidden></button>
+    <p id="quiet" class="foot" hidden><span id="quiet-text"></span> <button type="button" id="btn-quiet-off" class="link">다시 알리기</button></p>
+    <p id="notify" class="foot" hidden><span id="notify-text"></span> <button type="button" id="btn-notify" class="link" hidden>알림 켜기</button></p>
+    <button type="button" id="btn-practice" class="btn ghost wide" hidden>거절 연습 · 마지막 상황에서 제안 다시 받기</button>
     <button type="button" id="btn-next" class="btn primary wide next" hidden>다음 상황</button>
   </div>
 

@@ -573,7 +573,8 @@ test('서버: 검색과 다른 도시', async (t) => {
   const base = `http://${app.HOST}:${app.server.address().port}`;
   t.after(() => new Promise((resolve) => app.server.close(resolve)));
 
-  let clock = Date.parse('2026-12-23T08:20:00+09:00');
+  const START = Date.parse('2026-12-23T08:20:00+09:00');
+  let clock = START;
   let aiCalls = [];
   const post = async (url, body = {}) => {
     const res = await fetch(base + url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -582,6 +583,7 @@ test('서버: 검색과 다른 도시', async (t) => {
   const state = async (mode) => (await fetch(`${base}/api/trip/state?mode=${mode}`)).json();
   const reset = () => {
     const dir = tmpDir();
+    clock = START; // 앞 시험이 돌린 가짜 시계를 처음으로
     app.resetTrip('replay');
     app.resetTrip('live');
     Object.assign(app.deps, { outputDir: dir, placesFile: path.join(dir, 'places.json'), homeFile: path.join(dir, 'home.json'), now: () => clock });
@@ -773,6 +775,82 @@ test('서버: 검색과 다른 도시', async (t) => {
     assert.deepStrictEqual([cleared.origin.manual, cleared.card], [false, undefined]);
     await post('/api/trip/position', P0);
     assert.deepStrictEqual(calls.map((c) => c.from), [CENTRAL, P0]);
+  });
+
+  // 3분 쉬는 중이라고 답하는 가짜 길찾기 오류
+  const waitError = (sec) => Object.assign(new odsay.OdsayError('wait', '방금 길을 찾아서 조금 뒤에 다시 찾습니다.'), { waitSec: sec });
+
+  await t.test('목적지를 바꾼 직후 3분 쉬기에 걸리면, 로딩으로 두지 않고 남은 시간을 알린다. 시간이 지나 다시 시도하면 길이 나온다', async () => {
+    reset();
+    fakeStations();
+    const calls = [];
+    let waitSec = 0;
+    app.deps.searchRoutes = async (query) => {
+      calls.push(query);
+      if (waitSec > 0) throw waitError(waitSec);
+      return { routes: [route('버스 7번', 30)], source: 'api', usage: { count: calls.length, limit: 25 } };
+    };
+    await pickDest();
+    assert.equal((await post('/api/trip/position', P0)).body.card.headline, '나라중앙역까지 30분'); // 첫 목적지는 길이 나온다
+
+    // 바로 다른 목적지를 고른다: 길찾기는 "쉬는 중"이라고 답한다.
+    waitSec = 130;
+    await post('/api/trip/search', { mode: 'trip', q: '가상중앙' });
+    const stuck = (await post('/api/trip/choose', { mode: 'trip', id: 1 })).body;
+    assert.equal(stuck.dest, '가상중앙역');
+    assert.equal(stuck.card, undefined); // 보여 줄 길은 없지만
+    assert.deepStrictEqual([stuck.message.kind, stuck.message.text], ['wait', '방금 다른 길을 찾아서 잠시 쉬는 중이에요. 3분 뒤에 찾을 수 있어요.']); // 안내가 있다
+    // 시간이 흐르면 남은 시간이 줄어든다. 1분이 안 남으면 초로 알린다.
+    clock += 70 * 1000;
+    assert.match((await state('trip')).message.text, /1분 뒤에 찾을 수 있어요/);
+    clock += 30 * 1000;
+    assert.match((await state('trip')).message.text, /30초 뒤에 찾을 수 있어요/);
+    // 쉬는 시간이 끝난 뒤 "다시 시도"를 누르면 길이 나오고 안내는 사라진다.
+    clock += 31 * 1000;
+    assert.equal((await state('trip')).message, undefined);
+    waitSec = 0;
+    const done = (await post('/api/trip/retry', { mode: 'trip' })).body;
+    assert.deepStrictEqual([done.card.headline, done.message], ['가상중앙역까지 30분', undefined]);
+  });
+
+  await t.test('이미 받아 둔 내 위치가 있으면 목적지를 바꿀 때 새로 기다리지 않고 그것으로 찾는다. 5분이 넘은 위치는 쓰지 않는다', async () => {
+    reset();
+    fakeStations();
+    const calls = fakeRoutes([route('버스 7번', 30)]);
+    await pickDest();
+    assert.equal(calls.length, 0); // 아직 위치를 모른다
+    await post('/api/trip/position', P0);
+    assert.equal(calls.length, 1);
+    // 다른 목적지를 고른다: 위치를 다시 보내지 않아도 받아 둔 위치로 바로 찾는다.
+    await post('/api/trip/search', { mode: 'trip', q: '가상중앙' });
+    const chosen = (await post('/api/trip/choose', { mode: 'trip', id: 1 })).body;
+    assert.deepStrictEqual([calls.length, calls[1].from], [2, P0]);
+    assert.equal(chosen.card.headline, '가상중앙역까지 12분'); // 가짜 길찾기는 이 목적지에 12분짜리 길을 준다
+    assert.ok(!JSON.stringify(chosen).includes('"lat"')); // 받아 둔 위치를 화면으로 보내지는 않는다
+    // 목적지를 지웠다가 5분 뒤에 다시 고르면, 오래된 위치는 쓰지 않고 새 위치를 기다린다.
+    await post('/api/trip/reset', { mode: 'trip' });
+    clock += 6 * 60 * 1000;
+    const later = await pickDest();
+    assert.deepStrictEqual([calls.length, later.body.card, later.body.message], [2, undefined, undefined]);
+  });
+
+  await t.test('출발 위치를 직접 골랐을 때도 쉬는 중이면 남은 시간을 알리고, 다시 시도하면 그곳에서 찾는다', async () => {
+    reset();
+    fakeStations();
+    let waiting = true;
+    const calls = [];
+    app.deps.searchRoutes = async (query) => {
+      calls.push(query);
+      if (waiting) throw waitError(45);
+      return { routes: [route('버스 7번', 30)], source: 'api', usage: { count: 1, limit: 25 } };
+    };
+    await pickDest();
+    await post('/api/trip/search', { mode: 'trip', q: '가상중앙', target: 'origin' });
+    const picked = (await post('/api/trip/choose', { mode: 'trip', id: 1 })).body;
+    assert.match(picked.message.text, /45초 뒤에 찾을 수 있어요/);
+    waiting = false;
+    const done = (await post('/api/trip/retry', { mode: 'trip' })).body;
+    assert.deepStrictEqual([done.card.headline, calls[1].from], ['나라중앙역까지 30분', CENTRAL]);
   });
 
   await t.test('다른 도시: 기차 구간과 출발역까지의 길을 따로 불러 합치고, 움직이면 출발역까지의 길만 다시 부른다', async () => {

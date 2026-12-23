@@ -18,6 +18,16 @@ let proposalId = null;
 let deciding = false; // 승인/거절을 보내는 중에는 버튼을 잠근다
 let locationError = ''; // 위치를 못 얻은 이유
 let saveArmed = false; // 집 위치를 덮어쓰기 전에 한 번 더 누르게 한다
+let lastFix = null; // 마지막으로 얻은 내 위치 { lat, lng, at }. 화면에만 두고 저장하지 않는다
+let phase = ''; // 지금 기다리는 것: 'locate'(브라우저 위치) | 'server'(서버의 답)
+let watchdog = null; // 로딩이 20초를 넘는지 보는 시계
+let stuck = false; // 20초를 넘겼다
+let stuckWhy = ''; // 20초를 넘긴 그때 무엇을 기다리고 있었는지
+
+const LOADING_MAX_MS = 20000; // 어떤 경우에도 로딩은 이보다 길지 않게
+const LOCATE_MAX_MS = 12000; // 브라우저 위치를 기다리는 시간 (위치 허용 창이 떠 있는 동안도 센다)
+const FIX_FRESH_MS = 60000; // 이 안에 얻은 위치가 있으면 새로 묻지 않는다
+const FIX_USABLE_MS = 10 * 60 * 1000; // 새 위치를 못 얻으면 이 안의 위치를 대신 쓴다
 
 const tripMode = () => (mode === 'live' ? 'trip' : 'trip-replay');
 const agentMode = () => (screen === 'school' ? mode : tripMode());
@@ -34,10 +44,177 @@ function el(tag, className, text) {
   return node;
 }
 
+// ── 그리기 도구: 아이콘, 요약 막대, 시간 ──
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+// 탈것 아이콘. 24x24 칸에 직접 그린 모양이다. line: true 는 선으로 그린다.
+const ICON_SHAPES = {
+  bus: [{ d: 'M6 3h12a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2v2a1 1 0 0 1-1 1h-1a1 1 0 0 1-1-1v-1H8v1a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-2a2 2 0 0 1-2-2V6a3 3 0 0 1 3-3z M5.5 6.5v5h13v-5z M7.5 13.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z M16.5 13.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z' }],
+  subway: [{ d: 'M8 2h8a4 4 0 0 1 4 4v9a3 3 0 0 1-3 3l2 3h-2.2l-1.4-2H8.6l-1.4 2H5l2-3a3 3 0 0 1-3-3V6a4 4 0 0 1 4-4z M6.5 6.5v4h4.5v-4z M13 6.5v4h4.5v-4z M8 13a1.25 1.25 0 1 0 0 2.5A1.25 1.25 0 0 0 8 13z M16 13a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5z' }],
+  train: [{ d: 'M3 6h9c5 0 9 4 9 8v1a2 2 0 0 1-2 2H3z M13 8.5V12h5.2c-.8-1.8-2.6-3.2-5.2-3.5z M5 8.5V12h2.5V8.5z M9 8.5V12h2.5V8.5z' }, { d: 'M2 19.5h20V21H2z' }],
+  walk: [{ d: 'M13.5 2.6a1.9 1.9 0 1 1 0 3.8 1.9 1.9 0 0 1 0-3.8z' }, { d: 'M12.5 8.5l-2 5 3 3v5M10.5 13.5L8 21M12.5 9l3 3h3M12 8.8l-3.5 1.4v3', line: true }],
+  other: [{ d: 'M12 7a5 5 0 1 1 0 10 5 5 0 0 1 0-10z' }],
+};
+ICON_SHAPES.expressbus = ICON_SHAPES.bus;
+ICON_SHAPES.intercitybus = ICON_SHAPES.bus;
+const cssType = (type) => (ICON_SHAPES[type] ? type : 'other');
+
+function svgIcon(type) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const shape of ICON_SHAPES[cssType(type)]) {
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', shape.d);
+    if (shape.line) {
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke', 'currentColor');
+      path.setAttribute('stroke-width', '2');
+      path.setAttribute('stroke-linecap', 'round');
+      path.setAttribute('stroke-linejoin', 'round');
+    } else {
+      path.setAttribute('fill', 'currentColor');
+      path.setAttribute('fill-rule', 'evenodd');
+    }
+    svg.append(path);
+  }
+  return svg;
+}
+
+// 색 바탕 위의 아이콘. label 은 화면 낭독기가 읽을 이름이다.
+function icon(type, label, small) {
+  const box = el('span', `icon ${cssType(type)}${small ? ' small' : ''}`);
+  box.append(svgIcon(type));
+  if (label) {
+    box.setAttribute('role', 'img');
+    box.setAttribute('aria-label', label);
+  }
+  return box;
+}
+
+// "1시간 50분" → 110, "37분" → 37
+function minutesOf(text) {
+  const h = /(\d+)시간/.exec(text || '');
+  const m = /(\d+)분/.exec(text || '');
+  return (h ? Number(h[1]) * 60 : 0) + (m ? Number(m[1]) : 0);
+}
+// "22:55 도착 예상" → 1375 (없으면 null)
+function clockMin(text) {
+  const m = /(\d{1,2}):(\d{2})/.exec(text || '');
+  return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+}
+const clockText = (min) => {
+  const m = ((Math.round(min) % 1440) + 1440) % 1440; // 자정을 넘으면 0시부터
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}`;
+};
+
+// 서버가 보낸 구간 한 줄을 그리기 좋게 나눈다. detail 은 "타는 곳 → 내리는 곳 · 5정거장" 또는 "258m" 이다.
+function parseLeg(leg) {
+  const bits = String(leg.detail || '').split(' · ').filter(Boolean);
+  const where = bits.find((b) => b.includes(' → '));
+  const cut = where ? where.indexOf(' → ') : -1;
+  return {
+    type: leg.type, name: leg.badge, title: leg.title, time: leg.time, min: minutesOf(leg.time),
+    from: where ? where.slice(0, cut) : '', to: where ? where.slice(cut + 3) : '',
+    rest: bits.filter((b) => b !== where).join(' · '),
+  };
+}
+
+// 노선 이름으로 탈것을 어림한다. 구간 자료가 없는 후보 길의 막대 색에만 쓴다.
+function typeOfLine(line) {
+  if (line === '걸어서') return 'walk';
+  if (/호선|지하철|전철|경전철/.test(line)) return 'subway';
+  if (/KTX|SRT|ITX|무궁화|새마을|누리로|기차|열차/.test(line)) return 'train';
+  if (/고속|시외/.test(line)) return 'expressbus';
+  return 'bus';
+}
+
+// 요약 막대. parts: [{ type, min, name }]. exact 가 아니면(어림) 시간을 적지 않는다.
+function fillBar(bar, parts, exact) {
+  const total = parts.reduce((sum, part) => sum + Math.max(part.min, 0), 0) || 1;
+  bar.replaceChildren(...parts.map((part) => {
+    const share = Math.max(part.min, 0) / total;
+    const seg = el('span', `bar-part ${cssType(part.type)}`);
+    seg.style.flexGrow = String(Math.max(share, 0.02)); // 아주 짧은 구간도 보이게
+    if (share >= 0.1) seg.append(svgIcon(part.type));
+    if (exact && share >= 0.2) seg.append(part.time || `${part.min}분`); // 충분히 긴 구간에만 시간을 적는다
+    return seg;
+  }));
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', exact
+    ? `구간별 시간: ${parts.map((part) => `${part.name} ${part.min}분`).join(', ')}`
+    : `탈것 순서: ${parts.map((part) => part.name).join(', ')}`);
+}
+
+// 세로 노선도의 한 줄: [시각] [점과 선] [내용]
+function tlRow(className, time, body, dot) {
+  const li = el('li', className);
+  const rail = el('span', 'tl-rail');
+  if (dot) rail.append(el('i'));
+  li.append(el('span', 'tl-time', time || ''), rail, body);
+  return li;
+}
+
+// 구간들을 세로 노선도로. startMin 이 없으면 시각을 적지 않는다.
+function timelineRows(legs, startName, startMin, endName, endClock) {
+  let at = startMin;
+  const now = () => (at === null ? '' : clockText(at));
+  const rows = [tlRow('tl-end start', now(), el('span', 'tl-name', startName), true)];
+  let joined = ''; // 마지막 탈것이 도착하는 곳에서 바로 내리면, 같은 이름을 두 번 적지 않고 도착 점에 선을 잇는다
+  for (const leg of legs) {
+    const type = cssType(leg.type);
+    if (leg.type === 'walk') {
+      const body = el('span', 'tl-body');
+      body.append(icon('walk', '', true), [leg.title, leg.rest, leg.time].filter(Boolean).join(' · '));
+      rows.push(tlRow('tl-walk', '', body, false));
+      if (at !== null) at += leg.min;
+      continue;
+    }
+    if (leg.from) rows.push(tlRow(`tl-stop from ${type}`, now(), el('span', 'tl-name', leg.from), true));
+    const body = el('span', 'tl-body');
+    const text = el('span', 'tl-text');
+    text.append(el('span', 'tl-title', leg.title), el('span', 'tl-sub', [leg.rest, leg.time].filter(Boolean).join(' · ')));
+    body.append(icon(leg.type, leg.name), text);
+    rows.push(tlRow(`tl-ride ${type}`, '', body, false));
+    if (at !== null) at += leg.min;
+    if (leg === legs[legs.length - 1] && leg.to === endName) joined = type;
+    else if (leg.to) rows.push(tlRow(`tl-stop to ${type}`, now(), el('span', 'tl-name', leg.to), true));
+  }
+  rows.push(tlRow(`tl-end finish${joined ? ` joined ${joined}` : ''}`, endClock, el('span', 'tl-name', endName), true));
+  return rows;
+}
+
+// Agent 카드의 견주기 한 줄. row: { tag, label, parts, exact, minutes, time, meta, gain, pick }
+function compareRow(row, longest) {
+  const box = el('div', `cmp${row.pick ? ' pick' : ''}`);
+  const head = el('div', 'cmp-head');
+  head.append(el('span', 'cmp-tag', row.tag));
+  if (row.gain) head.append(el('span', 'gain', row.gain));
+  box.append(head, el('p', 'cmp-label', row.label));
+  if (row.parts) {
+    const bar = el('div', 'bar');
+    fillBar(bar, row.parts, row.exact);
+    bar.style.width = `${Math.max(25, Math.round((row.minutes / longest) * 100))}%`; // 막대 길이가 걸리는 시간이다
+    box.append(bar);
+  }
+  const meta = el('p', 'cmp-meta');
+  if (row.time) meta.append(el('b', '', row.time));
+  meta.append(el('span', '', row.meta));
+  box.append(meta);
+  return box;
+}
+
 async function request(url, body) {
   const options = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
-  const res = await fetch(url, options);
-  return res.json();
+  // 서버가 답하지 않아도 20초 뒤에는 그만 기다린다.
+  const stop = new AbortController();
+  const timeout = setTimeout(() => stop.abort(), LOADING_MAX_MS);
+  try {
+    const res = await fetch(url, { ...options, signal: stop.signal });
+    return await res.json();
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 const OFFLINE = { kind: 'error', text: '서버에 연결하지 못했습니다. node server.js 가 켜져 있는지 확인해 주세요.' };
@@ -51,6 +228,11 @@ function start(nextScreen, nextMode) {
   finding = false;
   locationError = '';
   saveArmed = false;
+  stuck = false;
+  phase = '';
+  clearTimeout(watchdog);
+  watchdog = null;
+  $('btn-retry').hidden = true;
   clearInterval(timer);
   clearTimeout(pollTimer);
   $('btn-live').setAttribute('aria-pressed', String(mode === 'live'));
@@ -73,12 +255,15 @@ function start(nextScreen, nextMode) {
 
 // ── 승인 / 거절 (길과 학교가 같이 쓴다) ──
 
-// card: { title, reason, note, details: [글], canDecide, id, approveText, rejectText, result, running }
+// card: { title, compare: [견줄 줄], reason, note, details: [글], canDecide, id, approveText, rejectText, result, running }
 function renderAgentCard(card) {
   $('agent').hidden = !card;
   proposalId = null;
   if (!card) return;
   $('agent-title').textContent = card.title;
+  const rows = card.compare || [];
+  const longest = Math.max(1, ...rows.map((row) => row.minutes || 0));
+  $('agent-compare').replaceChildren(...rows.map((row) => compareRow(row, longest)));
   setText($('agent-reason'), card.reason);
   setText($('agent-note'), card.note);
   $('agent-buttons').hidden = !card.canDecide;
@@ -139,17 +324,30 @@ const LOCATION_ERRORS = {
   3: '위치를 찾는 데 너무 오래 걸렸습니다. 30초 뒤에 다시 시도합니다.',
 };
 
-// 브라우저에게 지금 위치를 묻는다. { lat, lng } 또는 { error: 쉬운 말로 된 이유 }
+// 지금 위치를 얻는다. { lat, lng } 또는 { error: 쉬운 말로 된 이유 }
+//   1분 안에 얻은 위치가 있으면 브라우저에 다시 묻지 않고 그것을 쓴다.
+//   브라우저가 12초 안에 답하지 않거나 실패하면, 10분 안에 얻어 둔 위치가 있을 때 그것을 쓴다.
 function locate() {
+  const age = lastFix ? Date.now() - lastFix.at : Infinity;
+  if (age <= FIX_FRESH_MS) return Promise.resolve({ lat: lastFix.lat, lng: lastFix.lng });
+  const fallback = (error) => (age <= FIX_USABLE_MS ? { lat: lastFix.lat, lng: lastFix.lng } : { error });
   return new Promise((resolve) => {
     if (!navigator.geolocation) {
-      resolve({ error: '이 브라우저에서는 위치 기능을 쓸 수 없습니다. "출발 위치 직접 고르기"를 써 주세요.' });
+      resolve(fallback('이 브라우저에서는 위치 기능을 쓸 수 없습니다. "출발 위치 직접 고르기"를 써 주세요.'));
       return;
     }
+    const late = setTimeout(() => resolve(fallback('브라우저가 지금 위치를 알려 주지 않았습니다. 위치 허용 창이 떠 있는지 확인하거나 "출발 위치 직접 고르기"를 써 주세요.')), LOCATE_MAX_MS);
     navigator.geolocation.getCurrentPosition(
-      (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
-      (err) => resolve({ error: LOCATION_ERRORS[err.code] || '위치를 알 수 없습니다.' }),
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 20000 },
+      (pos) => {
+        clearTimeout(late);
+        lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, at: Date.now() };
+        resolve({ lat: lastFix.lat, lng: lastFix.lng });
+      },
+      (err) => {
+        clearTimeout(late);
+        resolve(fallback(LOCATION_ERRORS[err.code] || '위치를 알 수 없습니다.'));
+      },
+      { enableHighAccuracy: true, timeout: LOCATE_MAX_MS - 1000, maximumAge: 20000 },
     );
   });
 }
@@ -162,16 +360,38 @@ async function sendPosition() {
     finding = true;
     renderTrip(tripView);
   }
+  phase = 'locate';
   const point = await locate();
   if (!ready()) return;
   finding = false;
   if (point.error) {
+    phase = '';
     locationError = point.error;
     renderTrip(tripView);
     return;
   }
   locationError = '';
+  phase = 'server';
   await tripPost('/api/trip/position', point);
+  phase = '';
+}
+
+// "다시 시도": 로딩을 처음부터 다시 센다. 출발 위치를 직접 골랐으면 서버가 그곳에서 다시 찾는다.
+async function retry() {
+  stuck = false;
+  locationError = '';
+  clearTimeout(watchdog);
+  watchdog = null;
+  if (!tripView) return;
+  if (tripView.origin && tripView.origin.manual) {
+    phase = 'server';
+    renderTrip({ ...tripView, message: null });
+    await tripPost('/api/trip/retry', {});
+    phase = '';
+    return;
+  }
+  renderTrip({ ...tripView, message: null });
+  await sendPosition();
 }
 
 async function search() {
@@ -232,14 +452,52 @@ function chip(text, small, onClick) {
   return b;
 }
 
-function tripAgentCard(a) {
+// 서버가 보낸 길 카드를 화면에 그릴 조각으로 나눈다.
+//   headline "가상역까지 1시간 50분" → place, time / summary "버스 7번 · 환승 0번 · 걷기 258m" → label, facts
+function tripParts(view) {
+  const card = view.card;
+  const cut = card.headline.lastIndexOf('까지 ');
+  const summary = String(card.summary || '').split(' · ');
+  const legs = card.legs.map(parseLeg);
+  return {
+    place: cut < 0 ? view.dest : card.headline.slice(0, cut),
+    time: cut < 0 ? card.headline : card.headline.slice(cut + 3),
+    label: summary.slice(0, -2).join(' · '),
+    facts: summary.slice(-2),
+    legs,
+    bar: legs.map((leg) => ({ type: leg.type, min: leg.min, time: leg.time, name: leg.type === 'walk' ? leg.name : leg.title })),
+  };
+}
+
+// "지금 길"과 후보 길을 위아래로 견줄 줄들. 후보는 구간 자료가 없어서 막대에 탈것 순서만 그린다.
+function tripCompare(view, candidates, proposed) {
+  if (!view.card || candidates.length === 0) return [];
+  const now = tripParts(view);
+  const rows = [{ tag: '지금 길', label: now.label, parts: now.bar, exact: true, minutes: minutesOf(now.time), time: now.time, meta: now.facts.join(' · ') }];
+  candidates.forEach((c, i) => rows.push({
+    tag: proposed ? '제안하는 길' : `후보 ${i + 1}`,
+    label: c.label,
+    parts: c.label.split(' → ').map((line) => ({ type: typeOfLine(line), min: 1, name: line })),
+    exact: false,
+    minutes: c.minutes,
+    time: c.time,
+    meta: `환승 ${c.transfers}번 · 걷기 ${c.walkM}m`,
+    gain: `${c.gainMin}분 빠름`,
+    pick: proposed,
+  }));
+  return rows;
+}
+
+function tripAgentCard(a, view) {
   if (!a) return null;
   const running = a.status === 'running';
   const p = a.proposal;
   const keep = a.keep;
-  const candidates = a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${c.gainMin}분 빠름) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m`);
+  // 승인한 뒤에는 화면의 길이 이미 바뀐 길이라서 견주지 않는다.
+  const compare = a.decision === 'approved' ? [] : tripCompare(view, p ? [p] : a.candidates, Boolean(p));
+  const candidates = compare.length > 0 ? [] : a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${c.gainMin}분 빠름) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m`);
   const rejected = ((p || keep || {}).rejected || []).map((r) => `"${r.label}"을 고르지 않은 이유: ${r.reason}`);
-  const card = { id: a.id, running, canDecide: false, approveText: '이 길로 바꾸기', rejectText: '그대로 가기', reason: '', note: '', result: '', details: [] };
+  const card = { id: a.id, running, compare, canDecide: false, approveText: '이 길로 바꾸기', rejectText: '그대로 가기', reason: '', note: '', result: '', details: [] };
   if (running) {
     card.title = 'Agent가 더 빠른 길을 견주고 있어요…';
     card.details = candidates;
@@ -247,7 +505,7 @@ function tripAgentCard(a) {
     card.title = `"${p.label}" 길로 바꾸면 ${p.gainMin}분 빨라요`;
     card.reason = p.reason;
     card.note = p.byAi ? '' : `AI 제안 없음 · 코드가 고른 가장 빠른 후보입니다. (${a.failure})`;
-    card.details = [`${p.time} 예상 · 환승 ${p.transfers}번 · 걷기 ${p.walkM}m`, ...rejected, `Agent가 걸린 시간 ${a.seconds}초`];
+    card.details = [...(compare.length > 0 ? [] : [`${p.time} 예상 · 환승 ${p.transfers}번 · 걷기 ${p.walkM}m`]), ...rejected, `Agent가 걸린 시간 ${a.seconds}초`];
     card.canDecide = !a.decision;
     if (a.decision === 'approved') card.result = '승인했어요. 계획을 이 길로 바꿨습니다.';
     if (a.decision === 'rejected') card.result = '그대로 가기로 했어요. 계획은 바뀌지 않았습니다.';
@@ -308,8 +566,8 @@ function renderTrip(view) {
     const b = el('button');
     b.type = 'button';
     const text = el('span', 'result-text');
-    text.append(el('span', 'name', s.name), el('span', 'where', [s.line, s.area].filter(Boolean).join(' · ')));
-    b.append(el('span', `tag ${s.type}`, s.badge), text); // 종류를 색 배지로
+    text.append(el('span', 'name', s.name), el('span', 'where', [s.badge, s.line, s.area].filter(Boolean).join(' · ')));
+    b.append(icon(s.type, s.badge), text); // 종류를 색 아이콘으로
     b.addEventListener('click', () => choose('/api/trip/choose', { id: s.id }));
     const li = el('li');
     li.append(b);
@@ -324,6 +582,28 @@ function renderTrip(view) {
   let message = view.message;
   if (live && locationError && view.dest && !manual) message = { kind: 'error', text: locationError };
 
+  // 로딩이 20초를 넘으면 그만 돌리고, 이유와 "다시 시도"를 보여 준다.
+  const loading = Boolean(view.dest) && !view.card && !message && (view.results ? view.results.items.length === 0 : true);
+  if (loading && !stuck && !watchdog) {
+    watchdog = setTimeout(() => {
+      watchdog = null;
+      stuck = true;
+      stuckWhy = phase;
+      if (tripView && screen === 'trip') renderTrip(tripView);
+    }, LOADING_MAX_MS);
+  }
+  if (!loading) {
+    clearTimeout(watchdog);
+    watchdog = null;
+    stuck = false;
+  }
+  if (loading && stuck) {
+    const why = stuckWhy === 'locate' ? '브라우저가 지금 위치를 알려 주지 않았습니다.'
+      : stuckWhy === 'server' ? '서버가 아직 답하지 않았습니다.'
+        : live && !manual ? '지금 위치를 아직 받지 못했습니다.' : '길찾기가 끝나지 않았습니다.';
+    message = { kind: 'error', text: `20초 안에 길을 찾지 못했습니다. ${why} "다시 시도"를 눌러 주세요.` };
+  }
+
   // 가운데: 처음 화면 / 찾는 중 / 결과 카드
   const card = view.card;
   const idle = !view.dest && items.length === 0 && !sm && !picking;
@@ -337,25 +617,35 @@ function renderTrip(view) {
 
   $('card').hidden = !card || items.length > 0;
   if (card) {
+    const parts = tripParts(view);
     $('card-dest').textContent = `목적지 · ${view.dest}`;
-    $('headline').textContent = card.headline;
-    setText($('arrive'), card.arrive);
-    setText($('caveat'), card.caveat);
-    setText($('summary'), card.summary);
-    $('legs').replaceChildren(...card.legs.map((leg) => {
-      const li = el('li');
-      const body = el('div');
-      body.append(el('p', 'leg-title', leg.title));
-      if (leg.detail) body.append(el('p', 'leg-detail', leg.detail));
-      li.append(el('span', `tag ${leg.type}`, leg.badge), body, el('span', 'leg-time', leg.time));
-      return li;
-    }));
+    $('headline').textContent = parts.time; // 걸리는 시간을 가장 크게
+    // "22:55 도착 예상" → "22:55 도착" 옆에 작게 "예상 · 기차 기다리는 시간 제외"
+    const arriveMin = clockMin(card.arrive);
+    const caveats = String(card.caveat || '').split(' · ').filter(Boolean);
+    const missing = caveats.filter((c) => c.includes('들어 있지 않습니다')); // 역에서 목적지까지는 빠져 있다는 안내
+    setText($('arrive'), arriveMin === null ? '' : `${clockText(arriveMin)} 도착`);
+    setText($('arrive-est'), caveats.filter((c) => !missing.includes(c)).join(' · '));
+    $('card-chips').replaceChildren(
+      ...(parts.place !== view.dest ? [el('span', 'fact soft', `${parts.place}까지의 시간`)] : []),
+      ...parts.facts.map((text) => el('span', 'fact', text)),
+      ...missing.map((text) => el('span', 'fact soft', text)),
+    );
+    fillBar($('card-bar'), parts.bar, true);
+    // 각 점의 예상 시각: 길을 찾은 시각에 구간 시간을 차례로 더한다.
+    const total = parts.legs.reduce((sum, leg) => sum + leg.min, 0);
+    const foundMin = clockMin((view.foot || []).find((text) => text.endsWith('에 찾음')));
+    const startMin = foundMin !== null ? foundMin : arriveMin === null ? null : arriveMin - total;
+    const startName = !live ? '출발 · 가상 위치' : manual ? `출발 · ${view.origin.name}` : '출발 · 지금 위치';
+    $('timeline').replaceChildren(...timelineRows(parts.legs, startName, startMin, parts.place, arriveMin === null ? '' : clockText(arriveMin)));
   }
 
   setText($('message'), message && message.text);
   $('message').className = `state${message && message.kind === 'error' ? ' error' : ''}`;
   setText($('detail'), '');
-  renderAgentCard(items.length > 0 ? null : tripAgentCard(view.agent));
+  // 길이 없는데 안내만 있을 때(쉬는 중, 오류, 20초 넘음)는 다시 시도할 수 있게 한다.
+  $('btn-retry').hidden = !(live && view.dest && !card && message && items.length === 0);
+  renderAgentCard(items.length > 0 ? null : tripAgentCard(view.agent, view));
   $('notes').replaceChildren(...(card ? view.notes || [] : []).map((text) => el('p', '', text)));
   setText($('foot'), (view.foot || []).join(' · '));
 
@@ -381,12 +671,12 @@ async function loadSchool() {
   if (id === loadId && screen === 'school') renderSchool(view);
 }
 
-function schoolAgentCard(a) {
+function schoolAgentCard(a, options) {
   if (!a) return null;
   const running = a.status === 'running';
   const p = a.proposal;
   const steps = a.steps.map((s) => `쓴 도구 · ${s.tool}: ${s.reason}`);
-  const card = { id: a.id, running, canDecide: false, approveText: '이 버스로 바꾸기', rejectText: '그대로 두기', reason: '', note: '', result: '', details: steps };
+  const card = { id: a.id, running, compare: [], canDecide: false, approveText: '이 버스로 바꾸기', rejectText: '그대로 두기', reason: '', note: '', result: '', details: steps };
   if (running) {
     card.title = 'Agent가 다른 버스를 찾고 있어요…';
   } else if (p) {
@@ -395,6 +685,14 @@ function schoolAgentCard(a) {
     card.reason = p.reason;
     card.note = p.byAi ? '' : `AI 제안 없음 · 코드가 고른 버스입니다. (${a.failure})`;
     card.details = [`${leave} · 버스 ${p.busAt} 도착 · ${p.status}`, ...p.rejected.map((x) => `${x.routeNo}번을 고르지 않은 이유: ${x.reason}`), ...steps, `Agent가 걸린 시간 ${a.seconds}초`];
+    // 지금 버스와 제안하는 버스를 위아래로 견준다. 승인한 뒤에는 계획이 이미 바뀌어서 견주지 않는다.
+    const planned = (options || []).find((o) => o.planned);
+    if (planned && a.decision !== 'approved') {
+      card.compare = [
+        { tag: '지금 버스', label: `${planned.routeNo}번`, time: planned.classAt, meta: `강의실 도착 예상 · 나갈 시각 ${planned.leaveAt} · ${planned.status}` },
+        { tag: '제안하는 버스', label: `${p.routeNo}번`, time: p.classAt, meta: `강의실 도착 예상 · ${leave} · ${p.status}`, pick: true },
+      ];
+    }
     card.canDecide = !a.decision;
     if (a.decision === 'approved') card.result = `승인했어요. 계획을 ${p.routeNo}번으로 바꿨습니다.`;
     if (a.decision === 'rejected') card.result = '그대로 두기로 했어요. 계획은 바뀌지 않았습니다.';
@@ -407,6 +705,7 @@ function schoolAgentCard(a) {
 
 function renderSchool(view) {
   clearTimeout(pollTimer);
+  $('btn-retry').hidden = true;
   setText($('school-context'), view.context);
   setText($('foot'), '');
   $('btn-save-home').hidden = true;
@@ -439,13 +738,14 @@ function renderSchool(view) {
     // "8:10에 나가세요 · 101번 · 강의실 8:40 도착 예상" → 첫 부분을 크게
     const [first, ...rest] = String(view.headline).split(' · ');
     $('school-headline').textContent = first;
-    setText($('school-sub'), rest.join(' · '));
+    $('school-chips').replaceChildren(...rest.map((text) => el('span', 'fact', text)));
     setText($('school-warning'), view.warning && view.warning.text);
     $('school-options').replaceChildren(...options.map((o) => {
       const li = el('li');
       const leave = o.latestLeaveAt ? `${o.leaveAt} (늦어도 ${o.latestLeaveAt})` : o.leaveAt;
       const pill = el('span', `pill${o.status === '불가' ? ' no' : o.status === '여유 부족' ? ' tight' : ''}`, o.status);
       li.append(
+        icon('bus', '버스', true),
         el('span', 'opt-title', `${o.routeNo}번${o.planned ? ' · 내 계획' : ''}`),
         pill,
         el('span', 'opt-detail', `나갈 시각 ${leave} · 버스 도착 ${o.busAt} · 강의실 도착 예상 ${o.classAt}`),
@@ -458,7 +758,7 @@ function renderSchool(view) {
   $('message').className = `state${message && message.kind === 'error' ? ' error' : ''}`;
   setText($('detail'), !asking && message ? message.detail : '');
   $('notes').replaceChildren(...(asking ? [] : view.notes || []).map((text) => el('p', '', text)));
-  renderAgentCard(asking ? null : schoolAgentCard(view.agent));
+  renderAgentCard(asking ? null : schoolAgentCard(view.agent, options));
 
   const next = $('btn-next');
   next.hidden = asking || view.mode !== 'replay';
@@ -473,6 +773,7 @@ $('btn-back').addEventListener('click', () => start('trip', mode));
 $('btn-approve').addEventListener('click', () => decide('approved'));
 $('btn-reject').addEventListener('click', () => decide('rejected'));
 $('btn-save-home').addEventListener('click', saveHome);
+$('btn-retry').addEventListener('click', retry);
 $('search-form').addEventListener('submit', (event) => {
   event.preventDefault(); // 글자를 칠 때가 아니라 "검색"이나 엔터를 눌렀을 때만 찾는다
   search();

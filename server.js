@@ -63,6 +63,8 @@ function newTripState() {
     results: null, // 방금 검색한 결과 { target: 'dest' | 'origin', list }
     searchMessage: null,
     searchNote: null, // 검색 결과 아래에 적을 안내
+    here: null, // 브라우저가 마지막으로 알려 준 위치 { lat, lng, atMs }. 목적지를 바꿔도 다시 기다리지 않고 쓴다 (메모리에만 둔다)
+    waitUntil: 0, // 길찾기 사이에 쉬는 중이면 다시 찾을 수 있는 시각
     inter: null, // 저장해 둔 기차·고속버스 구간 { routes, reaches, droppedFar, droppedMixed, at }
     foundAtMin: null, // 길을 찾은 시각 (한국 시간, 그날의 분)
     index: 0, // 재생에서 몇 번째 상황인지
@@ -306,6 +308,7 @@ async function tripAdvance(kind, point, nowMin, clockMin, search) {
   const mode = tripMode(kind);
   st.skippedM = null;
   st.waitText = null;
+  st.waitUntil = 0;
   if (!trip.movedEnough(st.lastPoint, point)) {
     st.skippedM = Math.round(trip.movedMeters(st.lastPoint, point));
     return;
@@ -320,7 +323,9 @@ async function tripAdvance(kind, point, nowMin, clockMin, search) {
     let text = err instanceof odsay.OdsayError ? err.message : '길을 찾는 중에 문제가 생겼습니다.';
     if (kindOf === 'wait') {
       // 오류가 아니다. 진짜 호출 사이에 3분을 쉬는 중이라 보던 계획을 그대로 둔다.
+      // 보던 계획이 없으면(목적지를 막 바꾼 경우) 화면이 남은 시간을 알려 준다.
       st.waitText = text;
+      st.waitUntil = deps.now() + (Number.isFinite(err.waitSec) ? err.waitSec : odsay.MIN_GAP_MS / 1000) * 1000;
       return;
     }
     if (kindOf === 'near') {
@@ -454,8 +459,14 @@ function tripView(kind) {
   }
   if (kind === 'live' && st.usage) out.foot.push(`오늘 남은 검색 ${Math.max(0, st.usage.limit - st.usage.count)}번`);
   if (st.message) out.message = st.message;
+  // 쉬는 중인데 보여 줄 길이 없으면, 로딩으로 두지 않고 언제 찾을 수 있는지 알린다.
+  const waitSec = Math.ceil((st.waitUntil - deps.now()) / 1000);
+  if (!st.message && st.dest && !st.shown && waitSec > 0) {
+    const left = waitSec >= 60 ? `${Math.ceil(waitSec / 60)}분` : `${waitSec}초`;
+    out.message = { kind: 'wait', text: `방금 다른 길을 찾아서 잠시 쉬는 중이에요. ${left} 뒤에 찾을 수 있어요.`, waitSec };
+  }
   if (st.skippedM !== null && !st.origin) out.notes.push(`지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직였습니다. ${trip.MOVE_M}m를 넘지 않아 다시 찾지 않았습니다.`);
-  if (st.waitText) out.notes.push(`300m 넘게 움직였지만 ${st.waitText} (길찾기 사이에 3분을 쉽니다)`);
+  if (st.waitText && waitSec > 0) out.notes.push(`300m 넘게 움직였지만 ${st.waitText} (길찾기 사이에 3분을 쉽니다)`);
   if (st.nightDropped > 0) out.notes.push(`심야버스 길 ${st.nightDropped}개는 뺐습니다`);
   if (st.shown && st.shown.route.intercity && st.inter) {
     if (st.inter.droppedFar > 0) out.notes.push(`도착역이 목적지에서 먼 길 ${st.inter.droppedFar}개는 뺐습니다`);
@@ -487,7 +498,7 @@ function resetTrip(kind) {
 // 길에 관한 것만 처음으로 돌린다. (목적지, 출발 위치, 검색 결과는 그대로)
 function clearRoute(kind) {
   const st = state.trip[kind];
-  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage };
+  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage, here: st.here };
   state.trip[kind] = { ...newTripState(), ...keep };
   state.agent[tripMode(kind)] = null;
 }
@@ -497,7 +508,10 @@ async function tripLocate(kind, point) {
   const st = state.trip[kind];
   if (!st.dest) return;
   if (kind === 'replay') return replayTripStep();
-  const from = st.origin ? { lat: st.origin.lat, lng: st.origin.lng } : point;
+  if (trip.validPoint(point)) st.here = { lat: point.lat, lng: point.lng, atMs: deps.now() };
+  // 출발 위치: 직접 고른 곳 → 방금 받은 위치 → 조금 전에 받아 둔 위치(5분 안)
+  const known = st.here && deps.now() - st.here.atMs <= HERE_MAX_AGE_MS ? { lat: st.here.lat, lng: st.here.lng } : null;
+  const from = st.origin ? { lat: st.origin.lat, lng: st.origin.lng } : trip.validPoint(point) ? point : known;
   if (!trip.validPoint(from)) return;
   if (!st.busy) {
     const nowMs = deps.now();
@@ -506,6 +520,7 @@ async function tripLocate(kind, point) {
   await st.busy;
 }
 
+const HERE_MAX_AGE_MS = 5 * 60 * 1000; // 받아 둔 위치는 이 시간 안에만 다시 쓴다
 const isStation = (s) => s.kind === 'train' || s.kind === 'subway';
 const kindOfBody = (body) => (body && body.mode === 'trip' ? 'live' : 'replay');
 
@@ -796,11 +811,16 @@ const server = http.createServer(async (req, res) => {
         clearRoute(kind);
         return sendJson(res, 200, tripView(kind));
       }
+      if (url.pathname === '/api/trip/retry') { // "다시 시도": 지금 아는 위치(직접 고른 곳이나 받아 둔 위치)로 다시 찾는다
+        const kind = kindOfBody(body);
+        await tripLocate(kind, null);
+        return sendJson(res, 200, tripView(kind));
+      }
       if (url.pathname === '/api/trip/reset') { // 목적지를 지우고 검색 화면으로
         const kind = kindOfBody(body);
-        const { origin, usage } = state.trip[kind];
+        const { origin, usage, here } = state.trip[kind];
         resetTrip(kind);
-        Object.assign(state.trip[kind], { origin, usage });
+        Object.assign(state.trip[kind], { origin, usage, here });
         return sendJson(res, 200, tripView(kind));
       }
       if (url.pathname === '/api/decision') {

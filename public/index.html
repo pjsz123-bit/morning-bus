@@ -47,9 +47,15 @@
         <p id="welcome-text"></p>
       </div>
 
-      <div id="finding" class="card finding" hidden>
-        <span class="spinner" aria-hidden="true"></span>
-        <p id="finding-text">길을 찾는 중…</p>
+      <!-- 찾는 중: 카드 모양의 회색 뼈대 -->
+      <div id="finding" class="card skeleton" hidden>
+        <p id="finding-text" class="skeleton-text">길을 찾는 중…</p>
+        <span class="bone big"></span>
+        <span class="bone pills"></span>
+        <span class="bone bar"></span>
+        <span class="bone line"></span>
+        <span class="bone line short"></span>
+        <span class="bone line"></span>
       </div>
 
       <article id="card" class="card" hidden>
@@ -57,11 +63,13 @@
           <span id="card-dest" class="dest"></span>
           <button type="button" id="btn-reset" class="link">목적지 바꾸기</button>
         </div>
-        <h1 id="headline"></h1>
-        <p id="arrive" class="arrive"></p>
-        <p id="caveat" class="caveat"></p>
-        <p id="summary" class="summary"></p>
-        <ol id="legs" class="legs"></ol>
+        <div class="hero">
+          <h1 id="headline"></h1>
+          <p class="hero-arrive"><span id="arrive"></span> <small id="arrive-est"></small></p>
+        </div>
+        <div id="card-chips" class="facts"></div>
+        <div id="card-bar" class="bar"></div>
+        <ol id="timeline" class="timeline"></ol>
       </article>
     </section>
 
@@ -77,8 +85,10 @@
 
       <article id="school-card" class="card" hidden>
         <div class="card-top"><span class="dest">학교 · 9시까지</span></div>
-        <h1 id="school-headline"></h1>
-        <p id="school-sub" class="arrive"></p>
+        <div class="hero">
+          <h1 id="school-headline"></h1>
+        </div>
+        <div id="school-chips" class="facts"></div>
         <p id="school-warning" class="warning" hidden></p>
         <ul id="school-options" class="options"></ul>
       </article>
@@ -87,18 +97,20 @@
     <!-- 두 화면이 함께 쓰는 부분 -->
     <p id="message" class="state" hidden></p>
     <p id="detail" class="foot" hidden></p>
+    <button type="button" id="btn-retry" class="btn ghost wide" hidden>다시 시도</button>
 
     <section id="agent" class="card agent" hidden>
       <p class="agent-tag">Agent 제안</p>
       <h2 id="agent-title"></h2>
+      <div id="agent-compare" class="compare"></div>
       <p id="agent-reason" class="agent-reason" hidden></p>
       <p id="agent-note" class="agent-note" hidden></p>
+      <ul id="agent-details" class="agent-details"></ul>
+      <p id="agent-result" class="agent-result" hidden></p>
       <div id="agent-buttons" class="buttons" hidden>
         <button type="button" id="btn-approve" class="btn primary"></button>
         <button type="button" id="btn-reject" class="btn ghost"></button>
       </div>
-      <p id="agent-result" class="agent-result" hidden></p>
-      <ul id="agent-details" class="agent-details"></ul>
     </section>
 
     <div id="notes" class="notes"></div>

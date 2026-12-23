@@ -295,3 +295,15 @@ test('기차역 검색: 같은 이름은 저장해 둔 것을 쓰고, 이름 검
   await assert.rejects(findTrain('가', fake, files), { kind: 'short' });
   await assert.rejects(findTrain('오류', fakeFetch({ error: [{ code: '-8', message: '필수 입력값 형식 및 범위 오류' }] }), files), { kind: 'api' });
 });
+
+test('3분 쉬는 중이라고 알릴 때 남은 시간(초)을 함께 준다', async () => {
+  const files = tmpFiles();
+  let now = Date.parse('2026-12-23T09:00:00+09:00');
+  const opts = { minGapMs: 3 * 60 * 1000, now: () => now };
+  await search(fakeFetch(OK_BODY), files, opts);
+  now += 50 * 1000;
+  await assert.rejects(odsay.searchRoutes({ from: { lat: 10.3, lng: 20.3 }, to }, { fetchJson: fakeFetch(OK_BODY).fetchJson, files, ...OPTS, ...opts }), (err) => {
+    assert.deepStrictEqual([err.kind, err.waitSec], ['wait', 130]);
+    return true;
+  });
+});

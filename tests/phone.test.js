@@ -35,7 +35,7 @@ test('요금: 시내 길은 payment, 다른 도시 길은 totalPayment 를 읽�
 });
 
 test('요금: 글로 바꾸기와 차이 계산은 코드가 한다. 한쪽이라도 모르면 빈 글이다', () => {
-  assert.equal(trip.fareText(3400), '요금 3,400원');
+  assert.equal(trip.fareText(3400), '요금 3,400원부터');
   assert.equal(trip.fareText(null), '');
   assert.equal(trip.fareText(0), '');
   assert.equal(trip.fareDiffText(1650, 2650), '1,000원 비쌈');
@@ -99,6 +99,19 @@ test('휴대폰: 401 을 받으면 번호 입력 화면으로 보내고, 터널�
     assert.doesNotMatch(shown.text, /접속 번호/);
   }
   assert.match(net.message(net.classify({ threw: true, aborted: true })).text, /20초 안에 답이 없음/);
+});
+
+test('요금: 화면에는 "부터"를 붙이고, AI에게는 어림값이라고 알려 요금만으로 고르지 않게 한다', () => {
+  // 길찾기가 먼 길에도 기본요금만 주는 일이 있다(진짜 응답으로 확인). 직접 계산하지 않고 표시만 바꾼다.
+  assert.equal(trip.fareText(1500), '요금 1,500원부터');
+  assert.equal(trip.FARE_NOTE, '길찾기 제공 값 · 거리 추가 요금이 빠질 수 있음');
+  const [slow, fast] = [parse(busPath('55', 30, { payment: 1650 }))[0], parse(busPath('900', 20, { payment: 1500 }))[0]];
+  const found = trip.candidates({ route: slow, setAtMin: 0 }, [slow, fast], 0);
+  const sent = JSON.parse(tripAgent.buildPrompt(found.current, found.list));
+  assert.match(sent['요금 안내'], /어림값/);
+  assert.equal(sent.후보[0].요금, '1,500원'); // 숫자는 받은 값 그대로
+  assert.match(tripAgent.SYSTEM_PROMPT, /요금은 길찾기가 준 어림값이다/);
+  assert.match(tripAgent.SYSTEM_PROMPT, /요금만으로 고르거나 요금만을 이유로 쓰지 않는다/);
 });
 
 // ── 서버 ──
@@ -184,16 +197,17 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
   await t.test('요금(재생): 결과 카드와 Agent 제안에 요금이 나오고, AI에게는 코드가 계산한 차이가 간다', async () => {
     reset([PICK_A]);
     const { first, fourth } = await toFourth();
-    assert.equal(first.card.fare, '요금 1,650원');
-    assert.equal(fourth.card.fare, '요금 1,650원');
+    assert.equal(first.card.fare, '요금 1,650원부터');
+    assert.equal(first.card.fareNote, '길찾기 제공 값 · 거리 추가 요금이 빠질 수 있음');
+    assert.equal(fourth.card.fare, '요금 1,650원부터');
     const p = fourth.agent.proposal;
-    assert.deepStrictEqual([p.label, p.fare, p.fareDiff], ['버스 900번', '요금 1,900원', '250원 비쌈']);
+    assert.deepStrictEqual([p.label, p.fare, p.fareDiff], ['버스 900번', '요금 1,900원부터', '250원 비쌈']);
     const sent = JSON.parse(aiCalls[aiCalls.length - 1].prompt);
     assert.equal(sent['지금 가는 길'].요금, '1,650원');
     assert.deepStrictEqual(sent.후보.map((c) => [c.노선, c.요금, c['요금 차이']]), [['버스 900번', '1,900원', '250원 비쌈'], ['버스 12번 → 지하철 가상 2호선 → 버스 3번', '1,650원', '요금 같음']]);
     // 승인하면 카드의 요금도 바뀐 길의 요금이 된다.
     await post('/api/decision', { mode: 'trip-replay', proposalId: fourth.agent.id, decision: 'approved' });
-    assert.equal((await state('trip-replay')).card.fare, '요금 1,900원');
+    assert.equal((await state('trip-replay')).card.fare, '요금 1,900원부터');
   });
 
   // 진짜 길찾기 코드(하루 25번, 3분 쉬기)를 그대로 쓰고, 바깥으로 나가는 부분만 가짜로 바꾼다.
@@ -220,6 +234,7 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
     const view = (await post('/api/trip/position', at(0))).body;
     assert.equal(view.card.summary, '버스 7번 · 환승 0번 · 걷기 200m');
     assert.equal(view.card.fare, '');
+    assert.equal(view.card.fareNote, '');
   });
 
   await t.test('홈 화면에 추가: 설정 파일과 아이콘을 이 서버가 주고, 화면에 아이폰과 안드로이드용 표시가 있다', async () => {

@@ -83,7 +83,8 @@ function newTripState() {
     shown: null, // 화면에 보여 줄 남은 시간과 길 { minutes, route }
     lastPoint: null, // 지난번에 길을 찾은 곳
     searches: 0,
-    skippedM: null, // 300m를 넘지 않아 다시 찾지 않았을 때 움직인 거리
+    skippedM: null, // 충분히 움직이지 않아 다시 찾지 않았을 때 움직인 거리
+    skippedAccM: null, // 위치 오차보다 작게 움직여서 다시 찾지 않았을 때의 오차(m)
     waitText: null, // 방금 길찾기를 불러서 쉬는 중일 때의 안내
     nightDropped: 0, // 심야 시간이 아니라서 뺀 심야버스 길의 수
     message: null,
@@ -297,6 +298,9 @@ function decide(body) {
 // ── 목적지까지 가는 길 ──
 
 const tripMode = (kind) => (kind === 'live' ? 'trip' : 'trip-replay');
+const GAP_MIN = Math.round(odsay.MIN_GAP_MS / 60000); // 길찾기 사이에 쉬는 시간(분). 화면 글에 쓴다
+// 브라우저가 알려 준 위치 오차(m). 숫자가 아니거나 0 이하면 모르는 것(0)으로 둔다.
+const accuracyOf = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.min(v, 100000) : 0);
 const placeOpts = () => ({ file: deps.placesFile, legacyHomeFile: deps.homeFile });
 const kstMinOfDay = (ms) => Math.floor((ms + 9 * 3600 * 1000) / 60000) % 1440;
 const KIND_BADGES = { bus: '정류장', subway: '지하철역', train: '기차역', expressbus: '고속버스', intercitybus: '시외버스', air: '공항' }; // 검색 결과의 짧은 배지
@@ -338,16 +342,18 @@ async function tripSearch(st, point) {
 }
 
 // 새 위치(point)가 왔을 때 할 일. 실시간과 재생이 같은 코드를 쓴다.
-//   300m 넘게 움직였을 때만 search()로 길을 다시 찾고, 지금 계획보다 3분 이상 빠른 후보가 있으면 Agent를 시작한다.
+//   50m 넘게(위치 오차 accuracyM 보다 크게) 움직였을 때만 search()로 길을 다시 찾고, 지금 계획보다 3분 이상 빠른 후보가 있으면 Agent를 시작한다.
 //   nowMin: 지금 시각(분). 실시간은 1970년부터 센 분, 재생은 그날의 분.  clockMin: 화면에 적을 한국 시간(그날의 분)
-async function tripAdvance(kind, point, nowMin, clockMin, search) {
+async function tripAdvance(kind, point, nowMin, clockMin, search, accuracyM = 0) {
   const st = state.trip[kind];
   const mode = tripMode(kind);
   st.skippedM = null;
+  st.skippedAccM = null;
   st.waitText = null;
   st.waitUntil = 0;
-  if (!trip.movedEnough(st.lastPoint, point)) {
+  if (!trip.movedEnough(st.lastPoint, point, trip.MOVE_M, accuracyM)) {
     st.skippedM = Math.round(trip.movedMeters(st.lastPoint, point));
+    if (st.skippedM > trip.MOVE_M) st.skippedAccM = Math.round(accuracyM); // 거리는 넘었지만 위치 오차보다 작다
     return;
   }
   if (deps.now() < st.retryAt) return; // 오류가 난 뒤에는 한도를 아끼려고 잠시 쉰다
@@ -385,7 +391,8 @@ async function tripAdvance(kind, point, nowMin, clockMin, search) {
 
   // 심야 시간(밤 11시~새벽 4시)이 아니면 심야버스가 든 길을 뺀다.
   const night = trip.withoutNightBuses(found.routes, Math.floor(clockMin / 60));
-  found = { ...found, routes: night.routes };
+  // 타는 시각이 밤늦은 구간에 "막차가 끊겼을 수 있음"을 붙이고, 그런 길은 뒤로 보낸다. (판단은 코드가 한다)
+  found = { ...found, routes: trip.markLastRides(night.routes, clockMin) };
   Object.assign(st, { message: null, lastPoint: point, searches: st.searches + 1, source: found.source, usage: found.usage || st.usage, nightDropped: night.dropped, foundAtMin: clockMin });
   if (found.routes.length === 0) {
     st.message = { kind: 'error', text: '지금 다니는 대중교통 길을 찾지 못했습니다.' };
@@ -505,14 +512,17 @@ function tripView(kind) {
     out.card = {
       // 도착역이 목적지와 다르면 큰 글씨는 "도착역까지"의 시간이다.
       headline: trip.headline(reaches ? st.dest.name : route.endName || st.dest.name, st.shown.minutes),
-      arrive: st.foundAtMin === null ? '' : `${trip.clock(st.foundAtMin + st.shown.minutes)} 도착 예상`,
+      // 막차가 끊겼을 수 있는 구간이 있으면 도착 시각을 믿을 수 없으므로 빼고, 대신 안내를 보여 준다.
+      arrive: st.foundAtMin === null || route.ended ? '' : `${trip.clock(st.foundAtMin + st.shown.minutes)} 도착 예상`,
+      warning: route.ended ? trip.LAST_RIDE_WARNING : '',
       caveat: ['예상', ride ? `${trip.BADGES[ride.type]} 기다리는 시간 제외` : '', reaches ? '' : '역에서 목적지까지는 들어 있지 않습니다'].filter(Boolean).join(' · '),
       summary: `${route.label} · 환승 ${route.transfers}번 · 걷기 ${route.walkM}m`,
-      fare: trip.fareText(route.fare), // "요금 3,400원". 요금이 없는 길은 빈 글이고 화면은 칩을 뺀다
+      fare: trip.fareText(route.fare), // "요금 3,400원부터". 요금이 없는 길은 빈 글이고 화면은 칩을 뺀다
+      fareNote: trip.fareText(route.fare) ? trip.FARE_NOTE : '', // 카드 아래 작은 글
       legs: trip.legCards(route),
     };
     if (st.foundAtMin !== null) out.foot.push(`${trip.clock(st.foundAtMin)}에 찾음`);
-    if (kind === 'live') out.foot.push(st.origin ? '직접 고른 위치에서 찾았습니다' : `${trip.MOVE_M}m 움직이면 다시 찾습니다`);
+    if (kind === 'live') out.foot.push(st.origin ? '직접 고른 위치에서 찾았습니다' : `${trip.MOVE_M}m 넘게 움직이면 다시 찾습니다 (찾은 뒤 ${GAP_MIN}분은 쉽니다)`);
   }
   if (kind === 'live' && st.usage) out.foot.push(`오늘 남은 검색 ${Math.max(0, st.usage.limit - st.usage.count)}번`);
   if (st.message) out.message = st.message;
@@ -522,8 +532,12 @@ function tripView(kind) {
     const left = waitSec >= 60 ? `${Math.ceil(waitSec / 60)}분` : `${waitSec}초`;
     out.message = { kind: 'wait', text: `방금 다른 길을 찾아서 잠시 쉬는 중이에요. ${left} 뒤에 찾을 수 있어요.`, waitSec };
   }
-  if (st.skippedM !== null && !st.origin) out.notes.push(`지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직였습니다. ${trip.MOVE_M}m를 넘지 않아 다시 찾지 않았습니다.`);
-  if (st.waitText && waitSec > 0) out.notes.push(`300m 넘게 움직였지만 ${st.waitText} (길찾기 사이에 3분을 쉽니다)`);
+  if (st.skippedM !== null && !st.origin) {
+    out.notes.push(st.skippedAccM !== null
+      ? `지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직인 것으로 나오지만, 위치 오차(약 ${st.skippedAccM}m)보다 작아서 다시 찾지 않았습니다.`
+      : `지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직였습니다. ${trip.MOVE_M}m를 넘지 않아 다시 찾지 않았습니다.`);
+  }
+  if (st.waitText && waitSec > 0) out.notes.push(`${trip.MOVE_M}m 넘게 움직였지만 ${st.waitText} (길찾기 사이에 ${GAP_MIN}분을 쉽니다)`);
   if (st.nightDropped > 0) out.notes.push(`심야버스 길 ${st.nightDropped}개는 뺐습니다`);
   if (st.shown && st.shown.route.intercity && st.inter) {
     if (st.inter.droppedFar > 0) out.notes.push(`도착역이 목적지에서 먼 길 ${st.inter.droppedFar}개는 뺐습니다`);
@@ -563,18 +577,20 @@ function clearRoute(kind) {
 }
 
 // 지금 아는 위치로 길을 찾는다. 동시에 여러 번 와도 길찾기는 한 번만 한다.
-async function tripLocate(kind, point) {
+async function tripLocate(kind, point, accuracyM = 0) {
   const st = state.trip[kind];
   if (!st.dest) return;
   if (kind === 'replay') return replayTripStep();
-  if (trip.validPoint(point)) st.here = { lat: point.lat, lng: point.lng, atMs: deps.now() };
+  if (trip.validPoint(point)) st.here = { lat: point.lat, lng: point.lng, atMs: deps.now(), accuracyM };
   // 출발 위치: 직접 고른 곳 → 방금 받은 위치 → 조금 전에 받아 둔 위치(5분 안)
   const known = st.here && deps.now() - st.here.atMs <= HERE_MAX_AGE_MS ? { lat: st.here.lat, lng: st.here.lng } : null;
   const from = st.origin ? { lat: st.origin.lat, lng: st.origin.lng } : trip.validPoint(point) ? point : known;
   if (!trip.validPoint(from)) return;
   if (!st.busy) {
     const nowMs = deps.now();
-    st.busy = tripAdvance('live', from, nowMs / 60000, kstMinOfDay(nowMs), () => tripSearch(st, from)).finally(() => { st.busy = null; });
+    // 직접 고른 출발 위치에는 오차가 없다. 받아 둔 위치를 다시 쓸 때는 그때의 오차를 쓴다.
+    const acc = st.origin ? 0 : trip.validPoint(point) ? accuracyM : (st.here && st.here.accuracyM) || 0;
+    st.busy = tripAdvance('live', from, nowMs / 60000, kstMinOfDay(nowMs), () => tripSearch(st, from), acc).finally(() => { st.busy = null; });
   }
   await st.busy;
 }
@@ -676,7 +692,7 @@ async function tripShortcut(body) {
 async function tripPosition(body) {
   const point = { lat: body && body.lat, lng: body && body.lng };
   if (!trip.validPoint(point)) return { status: 400, body: { ok: false, text: '위치 값이 올바르지 않습니다.' } };
-  await tripLocate('live', point);
+  await tripLocate('live', point, accuracyOf(body && body.accuracy));
   return { status: 200, body: tripView('live') };
 }
 

@@ -31,14 +31,15 @@ const route = (label, totalMin, transfers = 0, walkM = 300) => ({
     { type: 'bus', min: totalMin - 3, distanceM: 4000, line: label, lanes: [label], from: '비밀정류장', to: '우리집앞', stops: 5 }],
 });
 
-// ── 300m 기준 ──
+// ── 50m 기준 ──
 
-test('지난번에 찾은 곳에서 300m 넘게 움직였을 때만 다시 찾는다', () => {
+test('지난번에 찾은 곳에서 50m 넘게 움직였을 때만 다시 찾는다', () => {
   const start = { lat: 10.0, lng: 20.0 };
   const north = (m) => ({ lat: 10.0 + m / 111195, lng: 20.0 }); // 북쪽으로 m 미터
   assert.equal(trip.movedEnough(null, start), true); // 처음
-  assert.equal(trip.movedEnough(start, north(299)), false);
-  assert.equal(trip.movedEnough(start, north(301)), true);
+  assert.equal(trip.MOVE_M, 50); // 값은 lib/trip.js 한 곳에 있다
+  assert.equal(trip.movedEnough(start, north(49)), false);
+  assert.equal(trip.movedEnough(start, north(51)), true);
   assert.equal(Math.round(trip.movedMeters(start, north(200))), 200);
 });
 
@@ -98,6 +99,73 @@ test('밤 11시~새벽 4시 밖에서는 심야버스를 타야만 하는 길을
   assert.deepStrictEqual(day.routes.map((r) => r.label), ['낮 버스', '심야 말고 다른 버스도 있는 구간', 'N으로 시작하지만 심야가 아닌 이름']);
   for (const hour of [23, 0, 3]) assert.equal(trip.withoutNightBuses(routes, hour).dropped, 0);
   for (const hour of [4, 12, 22]) assert.equal(trip.withoutNightBuses(routes, hour).dropped, 3);
+});
+
+// ── 위치 오차 ──
+
+test('위치 오차(accuracy)보다 작은 움직임은 이동으로 치지 않는다', () => {
+  const start = { lat: 10.0, lng: 20.0 };
+  const north = (m) => ({ lat: 10.0 + m / 111195, lng: 20.0 });
+  assert.equal(trip.movedEnough(start, north(70), trip.MOVE_M, 80), false); // 50m는 넘었지만 오차 80m보다 작다
+  assert.equal(trip.movedEnough(start, north(70), trip.MOVE_M, 10), true);
+  assert.equal(trip.movedEnough(start, north(30), trip.MOVE_M, 5), false); // 오차가 작아도 50m는 넘어야 한다
+  assert.equal(trip.movedEnough(null, start, trip.MOVE_M, 500), true); // 처음에는 오차가 커도 찾는다
+  for (const bad of [undefined, null, NaN, -5, 'x']) assert.equal(trip.movedEnough(start, north(70), trip.MOVE_M, bad), true); // 오차를 모르면 거리만 본다
+});
+
+// ── 막차 ──
+
+const leg = (type, min, lanes = []) => ({ type, min, distanceM: 1000, line: lanes[0] || type, lanes, from: '', to: '', stops: 3 });
+const legsRoute = (label, legs) => ({ label, totalMin: legs.reduce((sum, l) => sum + l.min, 0), transfers: 0, walkM: 0, signature: `sig:${label}`, legs });
+const at = (h, m) => h * 60 + m;
+
+test('막차: 기준 시각은 밤 11시 30분 ~ 새벽 5시 30분이고 설정 한 곳에 있다', () => {
+  assert.deepStrictEqual([trip.LAST_RIDE.fromMin, trip.LAST_RIDE.toMin], [at(23, 30), at(5, 30)]);
+  for (const t of [at(23, 30), at(23, 59), 0, at(1, 10), at(5, 29), at(24, 10)]) assert.equal(trip.isLastRideTime(t), true, String(t));
+  for (const t of [at(23, 29), at(5, 30), at(12, 0), at(18, 0)]) assert.equal(trip.isLastRideTime(t), false, String(t));
+});
+
+test('막차: 구간마다 타는 시각(출발 시각 + 앞 구간까지의 분)으로 판단하고, 표시가 붙은 길은 뒤로 보낸다', () => {
+  const routes = [
+    legsRoute('버스 → 지하철 → 전철', [leg('walk', 3), leg('bus', 14, ['7']), leg('subway', 34, ['가상 1호선']), leg('subway', 44, ['가상선'])]),
+    legsRoute('버스만', [leg('walk', 3), leg('bus', 120, ['8'])]),
+    legsRoute('심야버스', [leg('walk', 15), leg('bus', 100, ['N75'])]),
+    legsRoute('걷기만', [leg('walk', 200)]),
+    legsRoute('기차', [leg('walk', 20), leg('train', 60, ['무궁화|가>나'])]),
+    legsRoute('고속버스', [leg('walk', 20), leg('expressbus', 60, ['고속버스|가>나'])]),
+  ];
+  const before = JSON.stringify(routes);
+  const marked = trip.markLastRides(routes, at(23, 20)); // 밤 11시 20분에 출발
+  assert.equal(JSON.stringify(routes), before); // 받은 길은 고치지 않는다
+  // 표시가 없는 길이 앞에(받은 순서 그대로), 표시가 붙은 길이 뒤에 온다.
+  assert.deepStrictEqual(marked.map((r) => [r.label, r.ended]), [
+    ['버스만', false], // 23:23에 탄다
+    ['심야버스', false], // 23:35에 타지만 심야버스는 밤에 다닌다
+    ['걷기만', false],
+    ['고속버스', false], // 지하철·기차·일반 버스만 본다
+    ['버스 → 지하철 → 전철', true],
+    ['기차', true], // 23:40에 탄다
+  ]);
+  // 버스는 23:23(괜찮음), 지하철은 23:37, 다음 전철은 0:11에 탄다.
+  assert.deepStrictEqual(marked[4].legs.map((l) => l.ended), [false, false, true, true]);
+  assert.deepStrictEqual(trip.legCards(marked[4]).map((c) => c.flag), [undefined, undefined, '막차가 끊겼을 수 있음', '막차가 끊겼을 수 있음']);
+  // 저녁 6시에 출발하면 아무 길에도 붙지 않고 순서도 그대로다.
+  const evening = trip.markLastRides(routes, at(18, 0));
+  assert.deepStrictEqual(evening.map((r) => [r.label, r.ended]), routes.map((r) => [r.label, false]));
+  // 일반 버스도 새벽에는 붙는다.
+  assert.equal(trip.markLastRides([routes[1]], at(2, 0))[0].ended, true);
+});
+
+test('막차: 표시가 붙은 길은 아무리 빨라도 후보(Agent에게 가는 길)에 넣지 않는다', () => {
+  const marked = trip.markLastRides([
+    legsRoute('버스 8번', [leg('bus', 120, ['8'])]),
+    legsRoute('지하철', [leg('walk', 15), leg('subway', 45, ['가상 1호선'])]),
+    legsRoute('버스 9번', [leg('bus', 100, ['9'])]),
+  ], at(23, 20));
+  const [safe, fastButEnded, fasterSafe] = ['버스 8번', '지하철', '버스 9번'].map((label) => marked.find((r) => r.label === label));
+  assert.deepStrictEqual([safe.label, fastButEnded.label, fastButEnded.ended, fasterSafe.label], ['버스 8번', '지하철', true, '버스 9번']);
+  const found = trip.candidates({ route: safe, setAtMin: 0 }, [safe, fastButEnded, fasterSafe], 0);
+  assert.deepStrictEqual(found.list.map((c) => [c.route.label, c.gainMin]), [['버스 9번', 20]]);
 });
 
 // ── Agent: AI가 고르고, 코드가 검사한다 ──
@@ -244,7 +312,7 @@ test('서버', async (t) => {
   const KEEP = { choice: '그대로 가기', reason: '4분 빨라지지만 한 번 더 갈아타야 해서', rejected: [{ id: 'A', reason: '환승이 늘어서' }] };
   const PICK_A = { choice: 'A', reason: '갈아타지 않고 7분 빨라서', rejected: [{ id: 'B', reason: '두 번 갈아타야 해서' }] };
 
-  await t.test('재생: 처음에는 가장 빠른 길을 보여 주고, 300m를 넘지 않으면 다시 찾지 않는다', async () => {
+  await t.test('재생: 처음에는 가장 빠른 길을 보여 주고, 50m를 넘지 않으면 다시 찾지 않는다', async () => {
     reset();
     const first = await get();
     assert.equal(first.headline, HEAD.first);
@@ -254,9 +322,9 @@ test('서버', async (t) => {
     assert.equal(first.agent, undefined);
     assert.equal((await get()).headline, HEAD.first); // 다시 불러도 그대로
 
-    const second = await next(); // 200m 걸어감
+    const second = await next(); // 30m 걸어감
     assert.equal(second.headline, HEAD.first); // 다시 찾지 않아서 그대로
-    assert.match(second.notes.join(' '), /200m 움직였습니다.*다시 찾지 않았습니다/);
+    assert.match(second.notes.join(' '), /30m 움직였습니다. 50m를 넘지 않아 다시 찾지 않았습니다/);
     assert.equal(second.agent, undefined);
     assert.equal(aiCalls.length, 0);
   });
@@ -387,7 +455,7 @@ test('서버', async (t) => {
     assert.equal((await post('/api/trip/position', { lat: 999, lng: 0 })).status, 400);
   });
 
-  await t.test('실시간: 300m 넘게 움직였을 때만 다시 찾고, 3분 이상 빠른 길이 있을 때만 Agent가 돈다', async () => {
+  await t.test('실시간: 50m 넘게 움직였을 때만 다시 찾고, 3분 이상 빠른 길이 있을 때만 Agent가 돈다', async () => {
     reset([{ choice: 'A', reason: '갈아타지 않고 더 빨라서' }]);
     const calls = fakeSearch([
       [route('버스 1번', 40), route('버스 2번', 45)],
@@ -396,8 +464,8 @@ test('서버', async (t) => {
     ]);
     await goHome();
     assert.equal((await post('/api/trip/position', at(0))).body.headline, '집까지 40분 · 버스 1번');
-    await Promise.all([post('/api/trip/position', at(100)), post('/api/trip/position', at(250)), post('/api/trip/position', at(299))]);
-    assert.equal(calls.length, 1); // 300m를 넘지 않았다
+    await Promise.all([post('/api/trip/position', at(20)), post('/api/trip/position', at(40)), post('/api/trip/position', at(49))]);
+    assert.equal(calls.length, 1); // 50m를 넘지 않았다
 
     const moved = await post('/api/trip/position', at(320));
     assert.equal(calls.length, 2);
@@ -405,7 +473,7 @@ test('서버', async (t) => {
     assert.equal(moved.body.agent, undefined); // 2분 빠른 길로는 Agent가 시작하지 않는다
     assert.equal(aiCalls.length, 0);
 
-    await post('/api/trip/position', at(500)); // 지난번(320m)에서 180m
+    await post('/api/trip/position', at(360)); // 지난번(320m)에서 40m
     assert.equal(calls.length, 2);
     const far = await post('/api/trip/position', at(700));
     assert.equal(calls.length, 3);
@@ -502,11 +570,75 @@ test('서버', async (t) => {
     assert.equal(none.body.message.kind, 'error');
     assert.equal(none.body.message.text, '여기서 목적지까지 가는 대중교통 길을 찾지 못했습니다.'); // API 오류와 달리 "5분 뒤에 다시"가 붙지 않는다
     assert.equal(none.body.card, undefined);
-    await post('/api/trip/position', at(100));
-    assert.equal(calls.length, 1); // 300m를 넘지 않으면 한도를 쓰지 않는다
+    await post('/api/trip/position', at(30));
+    assert.equal(calls.length, 1); // 50m를 넘지 않으면 한도를 쓰지 않는다
     const moved = await post('/api/trip/position', at(400));
     assert.equal(calls.length, 2);
     assert.deepStrictEqual([moved.body.headline, moved.body.message], ['집까지 40분 · 버스 1번', undefined]);
+  });
+
+  await t.test('실시간(막차): 밤늦게는 막차가 끊겼을 수 있는 길을 뒤로 보내고, 그 길뿐이면 도착 시각 대신 안내를 보여 준다. Agent에게도 권하지 않는다', async () => {
+    const rail = (totalMin) => ({ ...route('버스 7번 → 지하철 가상 1호선 → 가상선', totalMin, 2), legs: [
+      { type: 'walk', min: 3, distanceM: 200, line: '', lanes: [], from: '', to: '', stops: null },
+      { type: 'bus', min: 14, distanceM: 2700, line: '버스 7번', lanes: ['7'], from: '', to: '', stops: 5 },
+      { type: 'subway', min: 34, distanceM: 21000, line: '지하철 가상 1호선', lanes: ['가상 1호선'], from: '', to: '', stops: 20 },
+      { type: 'subway', min: totalMin - 51, distanceM: 46000, line: '지하철 가상선', lanes: ['가상선'], from: '', to: '', stops: 9 },
+    ] });
+    // 밤 11시 20분. 전철 길이 20분 빠르지만 지하철을 23:37에 타야 한다. 버스 길은 23:23에 탄다.
+    reset([{ choice: 'A', reason: '더 빨라서' }]);
+    clock = Date.parse('2026-12-23T23:20:00+09:00');
+    const calls = fakeSearch([[rail(110), route('버스 1번', 130)], [rail(100), route('버스 1번', 128)]]);
+    await goHome();
+    const first = (await post('/api/trip/position', at(0))).body;
+    assert.equal(first.headline, '집까지 2시간 10분 · 버스 1번'); // 더 빠른 전철 길이 아니라 버스 길
+    assert.deepStrictEqual([first.card.arrive, first.card.warning], ['1:30 도착 예상', '']);
+    assert.ok(first.legs.every((l) => l.flag === undefined));
+    // 움직여서 다시 찾음: 전철 길이 28분 빠르지만 후보가 아니므로 Agent는 돌지 않는다.
+    const moved = (await post('/api/trip/position', at(200))).body;
+    assert.equal(calls.length, 2);
+    assert.equal(moved.headline, '집까지 2시간 8분 · 버스 1번');
+    assert.equal(moved.agent, undefined);
+    assert.equal(aiCalls.length, 0);
+
+    // 전철 길뿐이면 그 길을 보여 주되, 도착 시각을 빼고 안내를 보여 준다.
+    reset();
+    fakeSearch([[rail(110)]]);
+    await goHome();
+    const only = (await post('/api/trip/position', at(0))).body;
+    assert.equal(only.headline, '집까지 1시간 50분 · 버스 7번 → 지하철 가상 1호선 → 가상선');
+    assert.deepStrictEqual([only.card.arrive, only.card.warning], ['', '지금은 막차가 끊겼을 수 있어요. 운행 시간을 확인하세요.']);
+    assert.deepStrictEqual(only.legs.map((l) => l.flag), [undefined, undefined, '막차가 끊겼을 수 있음', '막차가 끊겼을 수 있음']);
+
+    // 같은 길도 저녁 7시에는 표시가 없고 도착 시각이 나온다.
+    reset();
+    clock = Date.parse('2026-12-23T19:00:00+09:00');
+    fakeSearch([[rail(110)]]);
+    await goHome();
+    const evening = (await post('/api/trip/position', at(0))).body;
+    assert.deepStrictEqual([evening.card.arrive, evening.card.warning], ['20:50 도착 예상', '']);
+    assert.ok(evening.legs.every((l) => l.flag === undefined));
+  });
+
+  await t.test('실시간(위치 오차): 오차보다 작게 움직였으면 다시 찾지 않고 이유를 알린다. 가만히 있는데 위치가 튀어도 한도를 쓰지 않는다', async () => {
+    reset();
+    const calls = fakeSearch([[route('버스 1번', 40)]]);
+    await goHome();
+    await post('/api/trip/position', { ...at(0), accuracy: 10 });
+    assert.equal(calls.length, 1);
+    // 오차가 80m인 위치가 70m 떨어진 곳으로 튐: 이동으로 치지 않는다.
+    const jump = (await post('/api/trip/position', { ...at(70), accuracy: 80 })).body;
+    assert.equal(calls.length, 1);
+    assert.match(jump.notes.join(' '), /70m 움직인 것으로 나오지만, 위치 오차\(약 80m\)보다 작아서 다시 찾지 않았습니다/);
+    // 오차 5m로 30m: 50m를 넘지 않았다.
+    const small = (await post('/api/trip/position', { ...at(30), accuracy: 5 })).body;
+    assert.equal(calls.length, 1);
+    assert.match(small.notes.join(' '), /30m 움직였습니다. 50m를 넘지 않아 다시 찾지 않았습니다/);
+    // 오차 10m로 70m: 진짜로 움직였다.
+    await post('/api/trip/position', { ...at(70), accuracy: 10 });
+    assert.equal(calls.length, 2);
+    // 오차 값이 이상하면 거리만 본다.
+    await post('/api/trip/position', { ...at(200), accuracy: '많이' });
+    assert.equal(calls.length, 3);
   });
 
   await t.test('실시간: 낮에 심야버스 길만 나오면 그 길을 보여 주지 않고 길이 없다고 알린다', async () => {
@@ -761,7 +893,7 @@ test('서버: 검색과 다른 도시', async (t) => {
 
     const next = async () => (await post('/api/trip/replay/next', { mode })).body;
     const second = await next();
-    assert.deepStrictEqual(second.map.origin, [10.0018, 20]); // 300m를 넘지 않아 길은 다시 찾지 않아도 파란 점은 옮겨 간다
+    assert.deepStrictEqual(second.map.origin, [10.00027, 20]); // 50m를 넘지 않아 길은 다시 찾지 않아도 파란 점은 옮겨 간다
     assert.deepStrictEqual(second.map.route.legs.slice(1), legs.slice(1));
     const third = await next();
     assert.deepStrictEqual(third.map.origin, [10.015, 20]); // 멀리 이동: 1.6km 북쪽
@@ -812,9 +944,9 @@ test('서버: 검색과 다른 도시', async (t) => {
     const SECRETS = ['10.0011', '20.0022', '10.5033', '11.9955', '10.0077', '11.4099', '19.9944', '"lat"', '"lng"', 'points'];
     for (const secret of SECRETS) assert.ok(!outsideMap(shown).includes(secret), `map 칸 밖에 ${secret}`);
 
-    // 100m만 움직임: 길은 다시 찾지 않지만 파란 점은 옮겨 간다.
-    const near = (await post('/api/trip/position', east(100))).body;
-    assert.deepStrictEqual(near.map.origin, [east(100).lat, east(100).lng]);
+    // 30m만 움직임: 길은 다시 찾지 않지만 파란 점은 옮겨 간다.
+    const near = (await post('/api/trip/position', east(30))).body;
+    assert.deepStrictEqual(near.map.origin, [east(30).lat, east(30).lng]);
     assert.match(near.notes.join(' '), /다시 찾지 않았습니다/);
 
     // 400m 움직임: 더 빠른 길이 생겨 Agent가 제안한다. 지금 길과 제안하는 길을 함께 보낸다.
@@ -853,7 +985,7 @@ test('서버: 검색과 다른 도시', async (t) => {
     assert.deepStrictEqual(chosen.shortcuts.recent, ['나라중앙역']);
     const shown = (await post('/api/trip/position', P0)).body;
     assert.deepStrictEqual([shown.card.headline, shown.card.arrive, shown.card.caveat], ['나라중앙역까지 30분', '8:50 도착 예상', '예상']);
-    assert.deepStrictEqual(shown.foot, ['8:20에 찾음', '300m 움직이면 다시 찾습니다', '오늘 남은 검색 24번']);
+    assert.deepStrictEqual(shown.foot, ['8:20에 찾음', '50m 넘게 움직이면 다시 찾습니다 (찾은 뒤 3분은 쉽니다)', '오늘 남은 검색 24번']);
 
     // 더 빠른 길이 생겨 Agent가 돌고 승인까지 한 뒤에도, 검색어와 목적지 이름과 좌표는 기록과 AI에게 보낸 글에 없다.
     app.deps.searchRoutes = async () => ({ routes: [route('버스 7번', 28), route('버스 9번', 20)], source: 'api', usage: { count: 3, limit: 25 } });

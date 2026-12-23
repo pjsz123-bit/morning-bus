@@ -18,7 +18,7 @@ let proposalId = null;
 let deciding = false; // 승인/거절을 보내는 중에는 버튼을 잠근다
 let locationError = ''; // 위치를 못 얻은 이유
 let saveArmed = false; // 집 위치를 덮어쓰기 전에 한 번 더 누르게 한다
-let lastFix = null; // 마지막으로 얻은 내 위치 { lat, lng, at }. 화면에만 두고 저장하지 않는다
+let lastFix = null; // 마지막으로 얻은 내 위치 { lat, lng, accuracy(오차 m), at }. 화면에만 두고 저장하지 않는다
 let phase = ''; // 지금 기다리는 것: 'locate'(브라우저 위치) | 'server'(서버의 답)
 let watchdog = null; // 로딩이 20초를 넘는지 보는 시계
 let stuck = false; // 20초를 넘겼다
@@ -117,6 +117,7 @@ function parseLeg(leg) {
     type: leg.type, name: leg.badge, title: leg.title, time: leg.time, min: minutesOf(leg.time),
     from: where ? where.slice(0, cut) : '', to: where ? where.slice(cut + 3) : '',
     rest: bits.filter((b) => b !== where).join(' · '),
+    flag: leg.flag || '', // "막차가 끊겼을 수 있음"
   };
 }
 
@@ -174,6 +175,7 @@ function timelineRows(legs, startName, startMin, endName, endClock) {
     const body = el('span', 'tl-body');
     const text = el('span', 'tl-text');
     text.append(el('span', 'tl-title', leg.title), el('span', 'tl-sub', [leg.rest, leg.time].filter(Boolean).join(' · ')));
+    if (leg.flag) text.append(el('span', 'tl-flag', leg.flag));
     body.append(icon(leg.type, leg.name), text);
     rows.push(tlRow(`tl-ride ${type}`, '', body, false));
     if (at !== null) at += leg.min;
@@ -353,8 +355,9 @@ const LOCATION_ERRORS = {
 //   브라우저가 12초 안에 답하지 않거나 실패하면, 10분 안에 얻어 둔 위치가 있을 때 그것을 쓴다.
 function locate() {
   const age = lastFix ? Date.now() - lastFix.at : Infinity;
-  if (age <= FIX_FRESH_MS) return Promise.resolve({ lat: lastFix.lat, lng: lastFix.lng });
-  const fallback = (error) => (age <= FIX_USABLE_MS ? { lat: lastFix.lat, lng: lastFix.lng } : { error });
+  const fix = () => ({ lat: lastFix.lat, lng: lastFix.lng, accuracy: lastFix.accuracy });
+  if (age <= FIX_FRESH_MS) return Promise.resolve(fix());
+  const fallback = (error) => (age <= FIX_USABLE_MS ? fix() : { error });
   return new Promise((resolve) => {
     if (!navigator.geolocation) {
       resolve(fallback('이 브라우저에서는 위치 기능을 쓸 수 없습니다. "출발 위치 직접 고르기"를 써 주세요.'));
@@ -364,8 +367,8 @@ function locate() {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         clearTimeout(late);
-        lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, at: Date.now() };
-        resolve({ lat: lastFix.lat, lng: lastFix.lng });
+        lastFix = { lat: pos.coords.latitude, lng: pos.coords.longitude, accuracy: pos.coords.accuracy, at: Date.now() };
+        resolve(fix());
       },
       (err) => {
         clearTimeout(late);
@@ -376,7 +379,7 @@ function locate() {
   });
 }
 
-// 지금 위치를 서버에 보낸다. 다시 찾을지(300m)는 서버가 정한다. 목적지가 없거나 출발 위치를 직접 골랐으면 보내지 않는다.
+// 지금 위치를 서버에 보낸다. 다시 찾을지(움직인 거리와 위치 오차)는 서버가 정한다. 목적지가 없거나 출발 위치를 직접 골랐으면 보내지 않는다.
 async function sendPosition() {
   const ready = () => screen === 'trip' && mode === 'live' && tripView && tripView.dest && !(tripView.origin && tripView.origin.manual);
   if (!ready()) return;
@@ -649,7 +652,9 @@ function renderTrip(view) {
     const caveats = String(card.caveat || '').split(' · ').filter(Boolean);
     const missing = caveats.filter((c) => c.includes('들어 있지 않습니다')); // 역에서 목적지까지는 빠져 있다는 안내
     setText($('arrive'), arriveMin === null ? '' : `${clockText(arriveMin)} 도착`);
-    setText($('arrive-est'), caveats.filter((c) => !missing.includes(c)).join(' · '));
+    setText($('arrive-est'), card.warning ? '' : caveats.filter((c) => !missing.includes(c)).join(' · '));
+    setText($('card-warning'), card.warning); // 막차가 끊겼을 수 있으면 도착 시각 대신 이 안내가 나온다
+    setText($('fare-note'), card.fareNote);
     $('card-chips').replaceChildren(
       ...(parts.place !== view.dest ? [el('span', 'fact soft', `${parts.place}까지의 시간`)] : []),
       ...parts.facts.map((text) => el('span', 'fact', text)),

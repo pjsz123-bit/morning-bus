@@ -211,6 +211,8 @@ svg { display: block; }
 .tl-text { display: flex; flex-direction: column; min-width: 0; }
 .tl-title { font-size: var(--t2); font-weight: 700; overflow-wrap: anywhere; }
 .tl-sub { font-size: var(--t1); color: var(--muted); }
+.tl-flag { font-size: var(--t1); font-weight: 700; color: var(--danger); }
+.fare-note { margin-top: var(--s3); }
 
 /* 걷기: 점선과 작은 글씨로 눈에 덜 띄게 */
 .tl-walk .tl-rail::before, .tl-end .tl-rail::before { display: none; }

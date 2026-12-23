@@ -446,7 +446,7 @@ function startTripAgent(kind, { current, list }, nowMin) {
 }
 
 // 화면에 보낼 때: 걸리는 시간과 요금을 글로 바꾼다. ("요금 3,400원", 모르면 빈 글)
-const withTime = (c) => ({ ...c, time: trip.duration(c.minutes), fare: trip.fareText(c.fare) });
+const withTime = (c) => ({ ...c, time: trip.duration(c.minutes), fare: trip.fareText(c.fare, c.fareCalc) });
 
 function presentTripAgent(run) {
   const p = run.proposal;
@@ -517,8 +517,8 @@ function tripView(kind) {
       warning: route.ended ? trip.LAST_RIDE_WARNING : '',
       caveat: ['예상', ride ? `${trip.BADGES[ride.type]} 기다리는 시간 제외` : '', reaches ? '' : '역에서 목적지까지는 들어 있지 않습니다'].filter(Boolean).join(' · '),
       summary: `${route.label} · 환승 ${route.transfers}번 · 걷기 ${route.walkM}m`,
-      fare: trip.fareText(route.fare), // "요금 3,400원부터". 요금이 없는 길은 빈 글이고 화면은 칩을 뺀다
-      fareNote: trip.fareText(route.fare) ? trip.FARE_NOTE : '', // 카드 아래 작은 글
+      fare: trip.fareText(route.fare, route.fareCalc), // "요금 3,400원부터", 대경선이 낀 길은 "요금 약 3,250원". 요금이 없는 길은 빈 글이고 화면은 칩을 뺀다
+      fareNote: trip.fareNote(route), // 카드 아래 작은 글
       legs: trip.legCards(route),
     };
     if (st.foundAtMin !== null) out.foot.push(`${trip.clock(st.foundAtMin)}에 찾음`);

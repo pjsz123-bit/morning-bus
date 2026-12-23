@@ -237,6 +237,16 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
     assert.equal(view.card.fareNote, '');
   });
 
+  await t.test('요금(실시간): 대경선이 낀 길은 카드에 "요금 약 3,250원"과 계산했다는 작은 글이 나온다', async () => {
+    const dir = reset();
+    const path0 = busPath('7', 95, { payment: 1500 });
+    path0.subPath.push({ trafficType: 1, sectionTime: 44, distance: 46400, lane: [{ name: '대경선' }], startName: '대구역', endName: '구미' });
+    realSearch(dir, [path0]);
+    await goHome();
+    const view = (await post('/api/trip/position', at(0))).body;
+    assert.deepStrictEqual([view.card.fare, view.card.fareNote], ['요금 약 3,250원', '대경선 요금표 기준으로 계산 · 실제와 다를 수 있음']);
+  });
+
   await t.test('홈 화면에 추가: 설정 파일과 아이콘을 이 서버가 주고, 화면에 아이폰과 안드로이드용 표시가 있다', async () => {
     reset();
     const manifest = await call('GET', '/manifest.webmanifest');

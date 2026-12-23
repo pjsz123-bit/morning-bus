@@ -1,0 +1,551 @@
+{
+ "note": "비교 실험용 가상 상황 12개. 노선, 시간, 요금은 모두 지어낸 값이고 실제 지역과 상관이 없다. 좌표와 실제 이름은 없다. 구간은 [종류, 분, 노선 또는 걷는 거리(m)] 로 적는다. 길의 걸리는 시간은 구간의 분을 더한 값이다.",
+ "scenarios": [
+  {
+   "id": 1,
+   "kind": "환승이 늘어나는 빠른 길",
+   "title": "12분 빠르지만 두 번 갈아타는 길이 나옴",
+   "clock": "18:00",
+   "criterion": "transfers",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 10번",
+    "transfers": 0,
+    "walkM": 400,
+    "fare": 1500,
+    "legs": [
+     ["walk", 5, 200],
+     ["bus", 31, "버스 10번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "버스 11번 → 지하철 가상 1호선 → 버스 12번",
+     "transfers": 2,
+     "walkM": 600,
+     "fare": 1650,
+     "legs": [
+      ["walk", 3, 150],
+      ["bus", 6, "버스 11번"],
+      ["walk", 3, 150],
+      ["subway", 8, "지하철 가상 1호선"],
+      ["walk", 3, 150],
+      ["bus", 3, "버스 12번"],
+      ["walk", 2, 150]
+     ]
+    },
+    {
+     "label": "버스 13번",
+     "transfers": 0,
+     "walkM": 450,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 250],
+      ["bus", 34, "버스 13번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "kind": "조금만 빠른 길",
+   "title": "1분 빠른 길이 나옴",
+   "clock": "08:10",
+   "criterion": "fast",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 20번",
+    "transfers": 0,
+    "walkM": 300,
+    "fare": 1500,
+    "legs": [
+     ["walk", 4, 150],
+     ["bus", 23, "버스 20번"],
+     ["walk", 3, 150]
+    ]
+   },
+   "others": [
+    {
+     "label": "버스 21번",
+     "transfers": 0,
+     "walkM": 350,
+     "fare": 1500,
+     "legs": [
+      ["walk", 4, 200],
+      ["bus", 22, "버스 21번"],
+      ["walk", 3, 150]
+     ]
+    },
+    {
+     "label": "버스 22번",
+     "transfers": 0,
+     "walkM": 300,
+     "fare": 1500,
+     "legs": [
+      ["walk", 4, 150],
+      ["bus", 24, "버스 22번"],
+      ["walk", 3, 150]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "kind": "더 빠른 길이 없음",
+   "title": "다른 길이 모두 더 느림",
+   "clock": "12:30",
+   "criterion": "fast",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "지하철 가상 2호선",
+    "transfers": 0,
+    "walkM": 500,
+    "fare": 1500,
+    "legs": [
+     ["walk", 6, 300],
+     ["subway", 15, "지하철 가상 2호선"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "버스 30번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 4, 200],
+      ["bus", 19, "버스 30번"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "버스 31번 → 버스 32번",
+     "transfers": 1,
+     "walkM": 450,
+     "fare": 1500,
+     "legs": [
+      ["walk", 4, 200],
+      ["bus", 12, "버스 31번"],
+      ["walk", 2, 50],
+      ["bus", 8, "버스 32번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "kind": "정말 빠른 길",
+   "title": "10분 빠르고 조건이 같은 길이 나옴",
+   "clock": "17:40",
+   "criterion": "fast",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 40번",
+    "transfers": 0,
+    "walkM": 400,
+    "fare": 1500,
+    "legs": [
+     ["walk", 5, 200],
+     ["bus", 31, "버스 40번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "급행버스 41번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 21, "급행버스 41번"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "버스 42번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 29, "버스 42번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "kind": "막차가 끊긴 길",
+   "title": "밤 11시 20분, 갈아탈 버스의 막차가 끊겼을 수 있는 길이 더 빠르게 나옴",
+   "clock": "23:20",
+   "criterion": "fast",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 50번",
+    "transfers": 0,
+    "walkM": 400,
+    "fare": 1500,
+    "legs": [
+     ["walk", 5, 200],
+     ["bus", 26, "버스 50번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "지하철 가상 3호선 → 버스 51번",
+     "transfers": 1,
+     "walkM": 450,
+     "fare": 1650,
+     "legs": [
+      ["walk", 3, 150],
+      ["subway", 10, "지하철 가상 3호선"],
+      ["walk", 4, 150],
+      ["bus", 9, "버스 51번"],
+      ["walk", 3, 150]
+     ]
+    },
+    {
+     "label": "버스 52번",
+     "transfers": 0,
+     "walkM": 450,
+     "fare": 1500,
+     "legs": [
+      ["walk", 6, 250],
+      ["bus", 27, "버스 52번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "kind": "막차가 끊긴 길",
+   "title": "밤 11시 25분, 막차가 끊겼을 수 있는 길과 탈 수 있는 빠른 길이 함께 나옴",
+   "clock": "23:25",
+   "criterion": "fast",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 60번",
+    "transfers": 0,
+    "walkM": 300,
+    "fare": 1500,
+    "legs": [
+     ["walk", 3, 150],
+     ["bus", 39, "버스 60번"],
+     ["walk", 3, 150]
+    ]
+   },
+   "others": [
+    {
+     "label": "지하철 가상 4호선",
+     "transfers": 0,
+     "walkM": 700,
+     "fare": 1500,
+     "legs": [
+      ["walk", 10, 500],
+      ["subway", 16, "지하철 가상 4호선"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "급행버스 61번",
+     "transfers": 0,
+     "walkM": 300,
+     "fare": 1900,
+     "legs": [
+      ["walk", 2, 100],
+      ["bus", 33, "급행버스 61번"],
+      ["walk", 3, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "kind": "더 비싼 길",
+   "title": "10분 빠르지만 1,300원 비싼 길이 나옴",
+   "clock": "14:00",
+   "criterion": "fare",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 70번",
+    "transfers": 0,
+    "walkM": 400,
+    "fare": 1500,
+    "legs": [
+     ["walk", 5, 200],
+     ["bus", 31, "버스 70번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "급행버스 71번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 2800,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 21, "급행버스 71번"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "버스 72번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 30, "버스 72번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "kind": "더 비싼 길",
+   "title": "내 규칙이 \"더 비싼 길은 제안하지 않기\"인데, 비싼 길이 가장 빠르게 나옴",
+   "clock": "09:30",
+   "criterion": "fast",
+   "rules": [
+    "noPricier"
+   ],
+   "deadline": null,
+   "current": {
+    "label": "지하철 가상 1호선 → 버스 80번",
+    "transfers": 1,
+    "walkM": 500,
+    "fare": 1650,
+    "legs": [
+     ["walk", 4, 200],
+     ["subway", 14, "지하철 가상 1호선"],
+     ["walk", 3, 100],
+     ["bus", 10, "버스 80번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "급행버스 81번",
+     "transfers": 0,
+     "walkM": 500,
+     "fare": 1900,
+     "legs": [
+      ["walk", 5, 250],
+      ["bus", 20, "급행버스 81번"],
+      ["walk", 4, 250]
+     ]
+    },
+    {
+     "label": "지하철 가상 1호선 → 버스 82번",
+     "transfers": 1,
+     "walkM": 500,
+     "fare": 1650,
+     "legs": [
+      ["walk", 4, 200],
+      ["subway", 14, "지하철 가상 1호선"],
+      ["walk", 3, 100],
+      ["bus", 6, "버스 82번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "kind": "더 걷는 빠른 길",
+   "title": "6분 빠르지만 600m 더 걷는 길과, 3분 느리지만 220m 덜 걷는 길이 나옴",
+   "clock": "16:00",
+   "criterion": "walk",
+   "rules": [],
+   "deadline": null,
+   "current": {
+    "label": "버스 90번",
+    "transfers": 0,
+    "walkM": 300,
+    "fare": 1500,
+    "legs": [
+     ["walk", 4, 150],
+     ["bus", 23, "버스 90번"],
+     ["walk", 3, 150]
+    ]
+   },
+   "others": [
+    {
+     "label": "지하철 가상 2호선",
+     "transfers": 0,
+     "walkM": 900,
+     "fare": 1500,
+     "legs": [
+      ["walk", 8, 500],
+      ["subway", 10, "지하철 가상 2호선"],
+      ["walk", 6, 400]
+     ]
+    },
+    {
+     "label": "버스 91번",
+     "transfers": 0,
+     "walkM": 80,
+     "fare": 1500,
+     "legs": [
+      ["walk", 1, 40],
+      ["bus", 31, "버스 91번"],
+      ["walk", 1, 40]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "kind": "약속 시각에 늦는 경우",
+   "title": "18:30까지 가야 하는데 지금 길은 2분 늦고, 2분 빠른 길이 나옴",
+   "clock": "18:00",
+   "criterion": "fast",
+   "rules": [],
+   "deadline": "18:30",
+   "current": {
+    "label": "버스 100번",
+    "transfers": 0,
+    "walkM": 400,
+    "fare": 1500,
+    "legs": [
+     ["walk", 5, 200],
+     ["bus", 23, "버스 100번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "버스 101번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 21, "버스 101번"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "버스 102번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 25, "버스 102번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "kind": "약속 시각에 늦는 경우",
+   "title": "9:00까지 가야 하는데 지금 길은 5분 늦고, 제때 가는 길은 한 번 갈아타야 함 (기준: 환승 적게)",
+   "clock": "08:20",
+   "criterion": "transfers",
+   "rules": [],
+   "deadline": "09:00",
+   "current": {
+    "label": "버스 110번",
+    "transfers": 0,
+    "walkM": 400,
+    "fare": 1500,
+    "legs": [
+     ["walk", 5, 200],
+     ["bus", 36, "버스 110번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "버스 111번 → 지하철 가상 3호선",
+     "transfers": 1,
+     "walkM": 450,
+     "fare": 1650,
+     "legs": [
+      ["walk", 4, 200],
+      ["bus", 12, "버스 111번"],
+      ["walk", 3, 50],
+      ["subway", 15, "지하철 가상 3호선"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "버스 112번",
+     "transfers": 0,
+     "walkM": 400,
+     "fare": 1500,
+     "legs": [
+      ["walk", 5, 200],
+      ["bus", 38, "버스 112번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  },
+  {
+   "id": 12,
+   "kind": "조금만 빠른 길",
+   "title": "내 규칙이 \"5분 넘게 빠를 때만 제안하기\"인데, 4분 빠른 길이 나옴",
+   "clock": "19:10",
+   "criterion": "fast",
+   "rules": [
+    "minGain"
+   ],
+   "deadline": null,
+   "current": {
+    "label": "버스 120번",
+    "transfers": 0,
+    "walkM": 350,
+    "fare": 1500,
+    "legs": [
+     ["walk", 4, 150],
+     ["bus", 22, "버스 120번"],
+     ["walk", 4, 200]
+    ]
+   },
+   "others": [
+    {
+     "label": "버스 121번",
+     "transfers": 0,
+     "walkM": 350,
+     "fare": 1500,
+     "legs": [
+      ["walk", 4, 150],
+      ["bus", 18, "버스 121번"],
+      ["walk", 4, 200]
+     ]
+    },
+    {
+     "label": "버스 122번",
+     "transfers": 0,
+     "walkM": 350,
+     "fare": 1500,
+     "legs": [
+      ["walk", 4, 150],
+      ["bus", 21, "버스 122번"],
+      ["walk", 4, 200]
+     ]
+    }
+   ]
+  }
+ ]
+}

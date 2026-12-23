@@ -72,6 +72,23 @@ test('표에는 네 줄(바꾼 횟수, 어긴 바꿈, 막차, 평균 시간 차�
   assert.equal(text.split('\n').filter((line) => /^\| \d+ \|/.test(line)).length, 12);
 });
 
+test('터미널에는 칸을 맞춘 글로 찍는다: 요약 네 줄과 상황 12줄, 모든 줄이 100칸 안이고 마크다운 표가 아니다', () => {
+  const lines = compare.plain(rows).split('\n');
+  assert.ok(lines.every((line) => compare.width(line) <= 100), lines.find((line) => compare.width(line) > 100));
+  assert.ok(lines.every((line) => !line.includes('|')));
+  const summary = lines.slice(3, 7).map((line) => line.trim().split(/\s{2,}/));
+  assert.deepStrictEqual(summary, [['바꾼 횟수', '11번', '5번'], ['기준이나 내 규칙을 어긴 바꿈', '6번', '0번'], ['막차가 끊겼을 수 있는 길로 바꾼 횟수', '2번', '0번'], ['평균 걸린 시간 차이 (지금 길과 견줌)', '6.6분 빠름', '1.7분 빠름']]);
+  const body = lines.filter((line) => /^\s*\d+\s{2}/.test(line)).map((line) => line.trim().split(/\s{2,}/));
+  assert.equal(body.length, 12);
+  assert.deepStrictEqual(body[0], ['1', '환승이 늘어나는 빠른 길 (환승 적게)', '12분 빠름 · 기준 어김', '그대로']);
+  assert.deepStrictEqual(body[5], ['6', '막차가 끊긴 길 (빠르게)', '15분 빠름 · 막차 끊겼을 수 있음', '7분 빠름']);
+  assert.deepStrictEqual(body[7], ['8', '더 비싼 길 (빠르게 · 내 규칙)', '6분 빠름 · 내 규칙 어김', '4분 빠름']);
+  assert.deepStrictEqual(body[8][3], '3분 느림');
+  // 칸 맞추기: 한글은 두 칸으로 세고, 넘치면 …로 줄인다.
+  assert.deepStrictEqual([compare.width('가a'), compare.fit('가나다라', 5), compare.fit('ab', 4, true), compare.width(compare.fit('가나다라마', 6))], [3, '가나…', '  ab', 6]);
+  assert.match(lines[lines.length - 1], /실제 효과의 증명은 아닙니다/);
+});
+
 test('AI 일관성 재기: 처음 답이 칩의 범위 안이었는지와 걸린 시간을 센다 (가짜 AI)', async () => {
   let n = 0;
   const answers = [{ criterion: 'walk', walkMaxM: 300, transferMax: 1 }, { criterion: 'fast', walkMaxM: null, transferMax: null }, { criterion: 'transfers', walkMaxM: null, transferMax: 0 }];
@@ -80,4 +97,7 @@ test('AI 일관성 재기: 처음 답이 칩의 범위 안이었는지와 걸린
   // 첫 번째: 바로 범위 안. 두 번째: 벗어나서(fast) 한 번 다시 물었으므로 "처음 답이 범위 안"이 아니다.
   assert.deepStrictEqual([out.inRange, out.runs.map((r) => [r.inRange, r.asks, r.text]), out.allowed], [1, [[true, 1, '걷기 적게 · 걷기 300m 이하 · 환승 1번 이하'], [false, 2, '환승 적게 · 환승 0번 이하']], ['걷기 적게', '환승 적게']]);
   assert.match(compare.aiReport([out]), /\| 짐이 많아요 \| 걷기 적게 또는 환승 적게 \| 1\/2번 \|/);
+  const plainLines = compare.aiPlain([out]).split('\n');
+  assert.ok(plainLines.every((line) => compare.width(line) <= 100 && !line.includes('|')));
+  assert.match(plainLines[2], /^짐이 많아요\s+걷기 적게 또는 환승 적게\s+1\/2번\s+평균/);
 });

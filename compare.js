@@ -1,6 +1,7 @@
 'use strict';
 // 비교 실험: "더 빠른 길이 나오면 무조건 바꾸기"(가)와 "우리 규칙"(나)을 같은 가상 상황 12개에 돌려 견준다.
-//   node compare.js        표를 낸다. AI와 길찾기를 부르지 않고 코드만으로 계산한다.
+//   node compare.js        칸을 맞춘 글로 결과를 낸다(터미널 100칸 안). AI와 길찾기를 부르지 않고 코드만으로 계산한다.
+//   node compare.js --md   문서에 넣을 마크다운 표로 낸다.
 //   node compare.js --ai   위 표에 더해, 오늘 사정 칩 두 개를 진짜 AI로 다섯 번씩 돌려 일관성을 잰다(claude -p 를 10번 부른다).
 // 자료는 data/compare.json 의 가상 상황이다. 우리가 만든 상황이라 실제 효과의 증명은 아니다.
 
@@ -111,6 +112,66 @@ function report(rows) {
   ].join('\n');
 }
 
+// ── 터미널용 글 ──
+// 한글은 터미널에서 두 칸을 차지하므로 글자 수가 아니라 칸 수로 맞춘다.
+const WIDTH = 100;
+const cols = (ch) => (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(ch) ? 2 : 1);
+const width = (text) => [...String(text)].reduce((sum, ch) => sum + cols(ch), 0);
+// 칸 수에 맞춰 자르고(넘치면 끝에 …) 빈칸으로 채운다. right: 오른쪽으로 붙이기
+function fit(text, size, right = false) {
+  let out = String(text);
+  if (width(out) > size) {
+    const chars = [...out];
+    out = '';
+    for (const ch of chars) { if (width(out) + cols(ch) > size - 1) break; out += ch; }
+    out += '…';
+  }
+  const pad = ' '.repeat(Math.max(0, size - width(out)));
+  return right ? pad + out : out + pad;
+}
+
+// 한 칸에 적을 짧은 글: "그대로", "12분 빠름 · 기준 어김", "15분 빠름 · 막차 끊겼을 수 있음"
+function shortCell(x) {
+  if (!x.switched) return '그대로';
+  return [diffText(x.diffMin), x.broken.length > 0 ? (x.broken[0].startsWith('내 규칙') ? '내 규칙 어김' : '기준 어김') : '', x.ended ? '막차 끊겼을 수 있음' : ''].filter(Boolean).join(' · ');
+}
+
+// 터미널에 찍을 글: 요약 네 줄, 그 아래에 상황마다 한 줄(번호, 상황, 가, 나). 모든 줄이 100칸 안에 들어온다.
+function plain(rows) {
+  const a = totals(rows, 'naive');
+  const b = totals(rows, 'ours');
+  const L = 38; // 요약의 이름 칸
+  const C = 20; // 요약의 값 칸
+  const sum = (name, x, y) => `${fit(name, L)}${fit(x, C, true)}${fit(y, C, true)}`;
+  const T = [4, 40, 32, 18]; // 번호, 상황, (가), (나)
+  const line = (id, title, x, y) => [fit(id, T[0], true), fit(title, T[1]), fit(x, T[2]), fit(y, T[3])].join('  ').trimEnd();
+  return [
+    `비교 실험 · 가상 상황 ${rows.length}개 · AI 없이 코드만으로 계산`,
+    '',
+    sum('', '(가) 무조건 바꾸기', '(나) 우리 규칙'),
+    sum('바꾼 횟수', `${a.switched}번`, `${b.switched}번`),
+    sum('기준이나 내 규칙을 어긴 바꿈', `${a.broken}번`, `${b.broken}번`),
+    sum('막차가 끊겼을 수 있는 길로 바꾼 횟수', `${a.ended}번`, `${b.ended}번`),
+    sum('평균 걸린 시간 차이 (지금 길과 견줌)', diffText(a.avgDiffMin), diffText(b.avgDiffMin)),
+    '',
+    line('번호', '상황', '(가) 무조건 바꾸기', '(나) 우리 규칙'),
+    '─'.repeat(WIDTH),
+    ...rows.map((r) => line(r.id, `${r.kind} (${[r.criterion, ...(r.rules.length > 0 ? ['내 규칙'] : [])].join(' · ')})`, shortCell(r.naive), shortCell(r.ours))),
+    '',
+    '우리가 만든 가상 상황이라 실제 효과의 증명은 아닙니다. 문서용 표: node compare.js --md',
+  ].join('\n');
+}
+
+// AI 일관성을 터미널에 찍을 글
+function aiPlain(results) {
+  const line = (a, b, c, d) => [fit(a, 14), fit(b, 26), fit(c, 10), fit(d, 44)].join('  ').trimEnd();
+  return [
+    line('칩', '고를 수 있는 기준', '범위 안', '걸린 시간 · AI가 낸 기준'),
+    '─'.repeat(WIDTH),
+    ...results.map((r) => line(r.note, r.allowed.join(' 또는 '), `${r.inRange}/${r.runs.length}번`, `평균 ${r.avgSeconds}초 · ${[...new Set(r.runs.map((x) => x.text))].join(' / ')}`)),
+  ].join('\n');
+}
+
 // ── AI 일관성 ──
 // 칩 하나를 times 번 돌린다. 처음 답이 그 칩의 허용 범위 안이었는지(다시 묻지 않았는지)와 걸린 시간을 적는다.
 // 기록은 임시 폴더에 남긴다(output/ 을 건드리지 않는다). AI에게는 칩의 글만 간다.
@@ -141,15 +202,16 @@ function aiReport(results) {
 
 async function main() {
   const { scenarios } = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-  console.log(report(runAll(scenarios)));
+  const md = process.argv.includes('--md'); // 문서에 넣을 마크다운 표
+  console.log((md ? report : plain)(runAll(scenarios)));
   if (process.argv.includes('--ai')) {
     console.log('\nAI 일관성: 칩마다 5번 (진짜 AI를 부릅니다. 30초쯤 걸립니다)\n');
     const results = [];
     for (const note of ['짐이 많아요', '급해요']) results.push(await measureChip(note, 5));
-    console.log(aiReport(results));
+    console.log((md ? aiReport : aiPlain)(results));
   }
 }
 
 if (require.main === module) main().catch((err) => { console.error(err.message); process.exit(1); });
 
-module.exports = { FILE, toRoute, load, naive, ours, broken, runAll, totals, report, measureChip, aiReport };
+module.exports = { WIDTH, width, fit, plain, aiPlain, FILE, toRoute, load, naive, ours, broken, runAll, totals, report, measureChip, aiReport };

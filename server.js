@@ -29,6 +29,7 @@ const FILES = {
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/map.js': ['map.js', 'text/javascript; charset=utf-8'],
+  '/net.js': ['net.js', 'text/javascript; charset=utf-8'],
   // 지도 라이브러리 Leaflet 1.9.4 (public/vendor/leaflet/ 에 파일로 둔다. 밖에서 불러오지 않는다)
   '/vendor/leaflet/leaflet.js': ['vendor/leaflet/leaflet.js', 'text/javascript; charset=utf-8'],
   '/vendor/leaflet/leaflet.css': ['vendor/leaflet/leaflet.css', 'text/css; charset=utf-8'],
@@ -105,6 +106,7 @@ const deps = {
   now: () => Date.now(),
   // 휴대폰에서 열기: PHONE=1 로 켰을 때만 Cloudflare quick tunnel 주소로 온 요청을 받는다. 평소에는 내 컴퓨터 주소만 받는다.
   phone: process.env.PHONE === '1',
+  phoneLog: (line) => console.log(line),
 };
 
 // quick tunnel 의 주소는 켤 때마다 바뀌는 "이름.trycloudflare.com" 이다. 누가 들어올 수 있는지는 터널의 --allowed-mail 이 정한다(이 서버는 확인하지 못한다).
@@ -798,7 +800,33 @@ function readBody(req) {
   });
 }
 
+// 휴대폰에서 열기를 확인하는 기록 (PHONE=1 일 때만, 터미널에만 적는다).
+// 요청이 여기까지 왔는지와 답한 번호를 본다. 터널 주소, 이메일, 쿠키 값, 검색어, 좌표는 적지 않는다(있는지 없는지만).
+function phoneLog(req, res, started) {
+  const host = String(req.headers.host || '').toLowerCase();
+  const port = server.address().port;
+  const local = host === `${HOST}:${port}` || host === `localhost:${port}`;
+  const from = local ? '컴퓨터 주소' : TUNNEL_HOST.test(host) ? '터널 주소' : '모르는 주소';
+  const cookie = String(req.headers.cookie || '');
+  const origin = req.headers.origin;
+  const facts = [
+    from,
+    cookie ? `쿠키 있음${/(^|;\s*)CF_Authorization=/.test(cookie) ? '(Cloudflare 로그인 쿠키 있음)' : '(Cloudflare 로그인 쿠키 없음)'}` : '쿠키 없음',
+    origin === undefined ? 'Origin 없음' : origin === `https://${host}` || origin === `http://${host}` ? 'Origin 같은 주소' : 'Origin 다른 주소',
+    req.headers['cf-ray'] ? 'Cloudflare 거침' : 'Cloudflare 안 거침',
+    Object.keys(req.headers).some((h) => h.startsWith('cf-access-')) ? '로그인 확인 머리글 있음' : '로그인 확인 머리글 없음',
+  ];
+  const time = new Date(deps.now() + 9 * 3600 * 1000).toISOString().slice(11, 19);
+  const pathOnly = String(req.url || '').split('?')[0].slice(0, 60);
+  deps.phoneLog(`[휴대폰 확인] ${time} ${req.method} ${pathOnly} → ${res.statusCode} · ${facts.join(' · ')} · ${Date.now() - started}ms`);
+}
+
 const server = http.createServer(async (req, res) => {
+  if (deps.phone === true) {
+    const started = Date.now();
+    res.on('finish', () => phoneLog(req, res, started));
+    res.on('close', () => { if (!res.writableFinished) deps.phoneLog(`[휴대폰 확인] ${req.method} ${String(req.url || '').split('?')[0].slice(0, 60)} → 답을 다 보내기 전에 연결이 끊김`); });
+  }
   try {
     // 다른 사이트가 이 서버를 몰래 부르지 못하게, 주소가 내 컴퓨터일 때만 답한다. (PHONE=1 이면 터널 주소도)
     const host = String(req.headers.host || '').toLowerCase();

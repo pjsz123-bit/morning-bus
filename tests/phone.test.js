@@ -9,6 +9,7 @@ const http = require('node:http');
 const trip = require('../lib/trip');
 const tripAgent = require('../lib/trip-agent');
 const odsay = require('../lib/odsay');
+const net = require('../public/net');
 const app = require('../server');
 
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'morning-bus-phone-'));
@@ -66,6 +67,34 @@ test('요금: AI에게는 요금과 코드가 계산한 차이를 글로 넘긴�
   assert.match(tripAgent.SYSTEM_PROMPT, /요금을 직접 계산하지 않는다/);
 });
 
+// ── 로그인이 풀린 경우와 서버가 꺼진 경우 (코드만) ──
+
+test('휴대폰: 로그인 화면으로 넘겨지면 "다시 로그인해 주세요"와 새로 고침을, 서버가 꺼졌으면 서버 안내를 보여 준다', () => {
+  const html = 'text/html; charset=utf-8';
+  // 정상: /api 의 답은 JSON 이다. (서버가 JSON 으로 알리는 오류도 정상 응답이다)
+  assert.equal(net.classify({ type: 'basic', status: 200, contentType: 'application/json; charset=utf-8' }), null);
+  assert.equal(net.classify({ type: 'basic', status: 500, contentType: 'application/json; charset=utf-8' }), null);
+  // 로그인이 풀림: 다른 주소로 넘겨짐, 또는 401·403 이 웹 페이지로 옴
+  for (const got of [{ type: 'opaqueredirect', status: 0, contentType: null }, { type: 'basic', status: 302, contentType: html }, { type: 'basic', status: 401, contentType: html }, { type: 'basic', status: 403, contentType: html }]) {
+    const failure = net.classify(got);
+    assert.equal(failure.kind, 'login', JSON.stringify(got));
+    const shown = net.message(failure);
+    assert.deepStrictEqual([shown.reload, shown.kind], [true, 'error']);
+    assert.match(shown.text, /다시 로그인해 주세요/);
+    assert.doesNotMatch(shown.text, /node server\.js/);
+  }
+  // 서버가 꺼짐·닿지 않음: 요청 실패, 20초 넘김, 터널이 주는 502·530 페이지, 이 서버가 주소를 거절한 403(글)
+  for (const got of [{ threw: true }, { threw: true, aborted: true }, { type: 'basic', status: 502, contentType: html }, { type: 'basic', status: 530, contentType: html }, { type: 'basic', status: 403, contentType: 'text/plain; charset=utf-8' }, { type: 'basic', status: 200, contentType: html }]) {
+    const failure = net.classify(got);
+    assert.equal(failure.kind, 'server', JSON.stringify(got));
+    const shown = net.message(failure);
+    assert.equal(shown.reload, false);
+    assert.match(shown.text, /서버에 연결하지 못했습니다.*확인용/);
+    assert.doesNotMatch(shown.text, /로그인/);
+  }
+  assert.match(net.message(net.classify({ threw: true, aborted: true })).text, /20초 안에 답이 없음/);
+});
+
 // ── 서버 ──
 
 test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
@@ -99,6 +128,7 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
     app.resetTrip('replay');
     app.resetTrip('live');
     app.deps.phone = false;
+    app.deps.phoneLog = () => {}; // 시험 중에는 확인 줄을 터미널에 적지 않는다
     app.deps.outputDir = dir;
     app.deps.placesFile = path.join(dir, 'places.json');
     app.deps.homeFile = path.join(dir, 'home.json');
@@ -208,6 +238,59 @@ test('서버: 요금, 홈 화면, 휴대폰', async (t) => {
     }
     app.deps.phone = false;
     assert.equal((await call('GET', '/', { host: TUNNEL })).status, 403);
+  });
+
+  await t.test('휴대폰: 화면은 로그인 쿠키와 함께 요청하고(manifest 포함), 로그인이 풀렸을 때 쓸 새로 고침 버튼이 있다', async () => {
+    reset();
+    const html = (await call('GET', '/')).text;
+    // 브라우저는 manifest 를 쿠키 없이 가져온다. use-credentials 가 있어야 로그인 쿠키가 함께 간다.
+    assert.match(html, /<link rel="manifest" href="\/manifest\.webmanifest" crossorigin="use-credentials">/);
+    // 이 화면이 부르는 파일은 모두 같은 주소의 것이다(밖에서 불러오는 스크립트·스타일·글꼴이 없다). 쿠키를 빼는 crossorigin="anonymous" 도 없다.
+    const refs = [...html.matchAll(/<(?:link|script)\b[^>]*?(?:href|src)="([^"]+)"/g)].map((m) => m[1]);
+    assert.ok(refs.length >= 8);
+    for (const ref of refs) assert.match(ref, /^\/[^/]/, ref);
+    assert.doesNotMatch(html, /crossorigin(?!="use-credentials")/);
+    for (const ref of refs) assert.equal((await call('GET', ref)).status, 200, ref);
+    assert.match(html, /<button type="button" id="btn-reload"[^>]*hidden>새로 고침<\/button>/);
+    // 화면 코드의 요청은 한 군데(request)에서만 나가고, 쿠키를 함께 보내며, 넘겨지는 것을 따라가지 않는다.
+    const js = (await call('GET', '/app.js')).text;
+    assert.equal(js.match(/\bfetch\(/g).length, 1);
+    assert.match(js, /fetch\(url, \{[^}]*credentials: 'same-origin'[^}]*redirect: 'manual'/);
+    for (const name of ['/app.js', '/map.js', '/net.js']) assert.doesNotMatch((await call('GET', name)).text, /EventSource|serviceWorker|127\.0\.0\.1|localhost/, name);
+    // 이 서버는 쿠키를 만들거나 지우는 머리글을 보내지 않는다.
+    const res = await fetch(`http://${local}/api/trip/state?mode=trip-replay`);
+    assert.equal(res.headers.get('set-cookie'), null);
+    assert.equal(res.headers.get('clear-site-data'), null);
+  });
+
+  await t.test('휴대폰: 확인 줄은 PHONE=1 일 때만 나오고 manifest 와 아이콘 요청도 찍힌다. 주소, 쿠키 값, 검색어, 좌표는 적지 않는다', async () => {
+    reset();
+    const lines = [];
+    app.deps.phoneLog = (line) => lines.push(line);
+    await call('GET', '/manifest.webmanifest');
+    assert.equal(lines.length, 0); // 평소에는 적지 않는다
+    app.deps.phone = true;
+    const cookie = 'CF_Authorization=secret-token-value; other=1';
+    const sent = (url, headers = {}) => new Promise((resolve, reject) => {
+      const req = http.request({ host: app.HOST, port, path: url, method: 'GET', headers: { Host: TUNNEL, ...headers } }, (res) => { res.resume(); res.on('end', resolve); });
+      req.on('error', reject);
+      req.end();
+    });
+    await sent('/manifest.webmanifest', { Cookie: cookie });
+    await sent('/icons/icon-192.png', { Cookie: cookie });
+    await sent('/icons/apple-touch-icon.png');
+    await sent('/api/trip/state?mode=trip-replay&q=secret-word', { Cookie: 'other=1' });
+    await post('/api/trip/position', { mode: 'trip', lat: 10.123456, lng: 20.654321 }, TUNNEL);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(lines.length, 5);
+    assert.match(lines[0], /GET \/manifest\.webmanifest → 200 · 터널 주소 · 쿠키 있음\(Cloudflare 로그인 쿠키 있음\)/);
+    assert.match(lines[1], /GET \/icons\/icon-192\.png → 200 · 터널 주소 · 쿠키 있음\(Cloudflare 로그인 쿠키 있음\)/);
+    assert.match(lines[2], /GET \/icons\/apple-touch-icon\.png → 200 · 터널 주소 · 쿠키 없음/);
+    assert.match(lines[3], /GET \/api\/trip\/state → 200 · 터널 주소 · 쿠키 있음\(Cloudflare 로그인 쿠키 없음\)/);
+    assert.match(lines[4], /POST \/api\/trip\/position → /);
+    const all = lines.join('\n');
+    for (const secret of [TUNNEL, 'trycloudflare', 'secret-token-value', 'secret-word', '10.123456', '20.654321', '@']) assert.ok(!all.includes(secret), secret);
+    app.deps.phoneLog = () => {};
   });
 
   await t.test('휴대폰: 터널로 들어온 요청도 승인 없이는 계획을 바꾸지 못하고, 승인하면 바뀐다. 승인 기록이 남는다', async () => {

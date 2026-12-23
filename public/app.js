@@ -210,14 +210,35 @@ async function request(url, body) {
   const stop = new AbortController();
   const timeout = setTimeout(() => stop.abort(), LOADING_MAX_MS);
   try {
-    const res = await fetch(url, { ...options, signal: stop.signal });
+    let res;
+    try {
+      // credentials: 로그인 쿠키를 함께 보낸다. redirect 'manual': 이 서버는 다른 주소로 넘기지 않는다. 넘겨졌다면 터널 앞의 로그인 화면으로 보내진 것이다.
+      res = await fetch(url, { ...options, credentials: 'same-origin', redirect: 'manual', signal: stop.signal });
+    } catch (err) {
+      throw fail(Net.classify({ threw: true, aborted: Boolean(err && err.name === 'AbortError') }));
+    }
+    const failure = Net.classify({ type: res.type, status: res.status, contentType: res.headers.get('content-type') });
+    if (failure) throw fail(failure);
+    lastFail = null;
     return await res.json();
   } finally {
     clearTimeout(timeout);
   }
 }
 
-const OFFLINE = { kind: 'error', text: '서버에 연결하지 못했습니다. node server.js 가 켜져 있는지 확인해 주세요.' };
+// 요청이 왜 실패했는지 화면에 한 줄로 남긴다(원인을 찾는 용도). 주소는 적지 않는다.
+// 로그인이 풀린 경우(다시 로그인)와 서버가 꺼진 경우를 구분한다. 가르는 일은 net.js 가 한다.
+let lastFail = null; // { kind: 'login' | 'server', why }
+function fail(failure) {
+  lastFail = failure;
+  if (failure.kind === 'login') { // 로그인이 풀렸으면 혼자서 계속 다시 부르지 않는다. 새로 고침을 누를 때까지 기다린다.
+    clearInterval(timer);
+    clearTimeout(pollTimer);
+  }
+  return new Error(failure.why);
+}
+const offline = () => Net.message(lastFail);
+const showReload = (message) => { $('btn-reload').hidden = !(message && message.reload); };
 
 // ── 화면과 모드 바꾸기 ──
 
@@ -233,6 +254,7 @@ function start(nextScreen, nextMode) {
   clearTimeout(watchdog);
   watchdog = null;
   $('btn-retry').hidden = true;
+  $('btn-reload').hidden = true;
   clearInterval(timer);
   clearTimeout(pollTimer);
   $('btn-live').setAttribute('aria-pressed', String(mode === 'live'));
@@ -301,7 +323,7 @@ async function loadTrip() {
   try {
     view = await request(`/api/trip/state?mode=${tripMode()}`);
   } catch {
-    view = { mode: tripMode(), shortcuts: { home: false, recent: [] }, origin: { manual: false }, notes: [], foot: [], message: OFFLINE };
+    view = { mode: tripMode(), shortcuts: { home: false, recent: [] }, origin: { manual: false }, notes: [], foot: [], message: offline() };
   }
   if (id === loadId && screen === 'trip') renderTrip(view);
 }
@@ -647,7 +669,8 @@ function renderTrip(view) {
   $('message').className = `state${message && message.kind === 'error' ? ' error' : ''}`;
   setText($('detail'), '');
   // 길이 없는데 안내만 있을 때(쉬는 중, 오류, 20초 넘음)는 다시 시도할 수 있게 한다.
-  $('btn-retry').hidden = !(live && view.dest && !card && message && items.length === 0);
+  $('btn-retry').hidden = !(live && view.dest && !card && message && items.length === 0) || Boolean(message && message.reload);
+  showReload(message);
   renderAgentCard(items.length > 0 ? null : tripAgentCard(view.agent, view));
   $('notes').replaceChildren(...(card ? view.notes || [] : []).map((text) => el('p', '', text)));
   setText($('foot'), (view.foot || []).join(' · '));
@@ -706,7 +729,7 @@ async function loadSchool() {
   try {
     view = await request(`/api/state?mode=${mode}`);
   } catch {
-    view = { mode, message: OFFLINE };
+    view = { mode, message: offline() };
   }
   if (id === loadId && screen === 'school') renderSchool(view);
 }
@@ -795,6 +818,7 @@ function renderSchool(view) {
   }
 
   setText($('message'), !asking && message ? message.text : '');
+  showReload(message);
   $('message').className = `state${message && message.kind === 'error' ? ' error' : ''}`;
   setText($('detail'), !asking && message ? message.detail : '');
   $('notes').replaceChildren(...(asking ? [] : view.notes || []).map((text) => el('p', '', text)));
@@ -814,6 +838,7 @@ $('btn-approve').addEventListener('click', () => decide('approved'));
 $('btn-reject').addEventListener('click', () => decide('rejected'));
 $('btn-save-home').addEventListener('click', saveHome);
 $('btn-retry').addEventListener('click', retry);
+$('btn-reload').addEventListener('click', () => window.location.reload()); // 로그인 화면을 다시 거친다
 $('search-form').addEventListener('submit', (event) => {
   event.preventDefault(); // 글자를 칠 때가 아니라 "검색"이나 엔터를 눌렀을 때만 찾는다
   search();

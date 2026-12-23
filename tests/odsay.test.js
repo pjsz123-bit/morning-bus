@@ -178,3 +178,89 @@ test('처음 성공한 응답을 저장해 두고, 만드는 동안에는 그것
   assert.equal(again.routes[0].totalMin, 42);
   assert.equal(fake.urls.length, 1); // 다시 부르지 않았다
 });
+
+// ── 역·정류장 이름 검색 ──
+
+const station = (name, cls, x, y, extra = {}) => ({ stationClass: cls, stationName: name, stationID: 1, x, y, do: '가상도', gu: '가상시', dong: '가상동', ...extra });
+const SEARCH_BODY = { result: { totalCount: 2, station: [station('가상역', 2, 20.05, 10.05, { laneName: '가상 1호선' }), station('가상역 앞', 1, 20.051, 10.051)] } };
+const find = (name, fake, files, extra = {}) => odsay.searchStations(name, { fetchJson: fake.fetchJson, files: { ...files, search: path.join(path.dirname(files.cache), 'search.json') }, key: FAKE_KEY, ...extra });
+
+test('검색: 결과를 이름, 종류, 좌표(x = 경도, y = 위도), 동네로 바꾼다. 하나만 오면 객체여도 목록으로 바꾼다', async () => {
+  const fake = fakeFetch(SEARCH_BODY);
+  const found = await find('가상역', fake, tmpFiles());
+  assert.deepStrictEqual(found.stations[0], { name: '가상역', kind: 'subway', lat: 10.05, lng: 20.05, area: '가상도 가상시 가상동', line: '가상 1호선' });
+  assert.equal(found.stations[1].kind, 'bus');
+  assert.match(fake.urls[0], /searchStation\?stationName=%EA%B0%80%EC%83%81%EC%97%AD&/);
+  assert.ok(fake.urls[0].endsWith('apiKey=ab%2Fcd%2Bef%3D%3D'));
+  const one = await find('하나', fakeFetch({ result: { totalCount: 1, station: station('하나역', 3, 20, 10) } }), tmpFiles());
+  assert.deepStrictEqual(one.stations.map((s) => [s.name, s.kind]), [['하나역', 'train']]);
+});
+
+test('검색: 같은 검색어는 저장해 둔 것을 쓰고 다시 부르지 않는다. 한도는 길찾기와 함께 센다', async () => {
+  const files = tmpFiles();
+  const fake = fakeFetch(SEARCH_BODY);
+  assert.equal((await find('가상역', fake, files)).source, 'api');
+  const again = await find('  가상역 ', fake, files);
+  assert.equal(again.source, 'cache');
+  assert.equal(fake.urls.length, 1);
+  assert.equal(again.usage.count, 1);
+  // 검색은 3분 쉬기에 넣지 않으므로, 검색한 바로 뒤에도 길찾기를 부를 수 있다.
+  const routes = await odsay.searchRoutes({ from, to }, { fetchJson: fakeFetch(OK_BODY).fetchJson, files, key: FAKE_KEY, useSample: false });
+  assert.equal(routes.usage.count, 2);
+});
+
+test('검색: 두 글자보다 짧으면 부르지 않는다. 결과가 없으면 빈 목록이고, 한도를 넘으면 멈춘다', async () => {
+  const files = tmpFiles();
+  const fake = fakeFetch({ result: { totalCount: 0 } });
+  await assert.rejects(find('가', fake, files), { kind: 'short' });
+  assert.equal(fake.urls.length, 0);
+  assert.deepStrictEqual((await find('없는곳', fake, files)).stations, []);
+  await assert.rejects(find('다른곳', fake, files, { limit: 1 }), { kind: 'limit' });
+  assert.equal(fake.urls.length, 1);
+});
+
+test('검색: API 오류와 연결 실패를 쉬운 말로 알리고, 실패한 응답은 저장하지 않는다', async () => {
+  const files = tmpFiles();
+  await assert.rejects(find('가상역', fakeFetch({ error: [{ code: '-8', message: '필수 입력값 형식 및 범위 오류' }] }), files), { kind: 'api' });
+  await assert.rejects(find('가상역', fakeFetch(new Error(`boom apiKey=${FAKE_KEY}`)), files), (err) => {
+    assert.equal(err.kind, 'network');
+    assert.ok(!err.message.includes(FAKE_KEY));
+    return true;
+  });
+  assert.equal((await find('가상역', fakeFetch(SEARCH_BODY), files)).source, 'api'); // 실패한 것은 저장되지 않았다
+});
+
+// ── 다른 도시로 가는 길 (기차 4, 고속버스 5, 시외버스 6) ──
+
+const far = (type, min, startName, endName, start, end, extra = {}) => ({ trafficType: type, sectionTime: min, distance: 200000, startName, endName, startX: start.lng, startY: start.lat, endX: end.lng, endY: end.lat, ...extra });
+const A = { lat: 10.0, lng: 20.0 };
+const B = { lat: 12.0, lng: 20.0 };
+const INTERCITY_BODY = { result: { searchType: 1, trainCount: 2, busCount: 1, path: [
+  { pathType: 12, info: { totalTime: 180 }, subPath: [far(5, 180, '가상터미널', '나라터미널', A, B)] },
+  { pathType: 11, info: { totalTime: 80 }, subPath: [far(4, 80, '가상중앙', '나라중앙', A, B, { trainType: 1 })] },
+  { pathType: 11, info: { totalTime: 170 }, subPath: [far(4, 170, '가상중앙', '나라중앙', A, B, { trainType: 3 })] },
+  { pathType: 20, info: { totalTime: 140 }, subPath: [far(4, 95, '가상중앙', '옆도시', A, B, { trainType: 1 }), far(6, 45, '옆도시터미널', '나라터미널', A, B)] },
+] } };
+
+test('다른 도시: 기차, 고속버스, 시외버스 구간을 읽고 출발역과 도착역의 좌표를 꺼낸다', async () => {
+  const { routes } = await search(fakeFetch(INTERCITY_BODY), tmpFiles());
+  assert.deepStrictEqual(routes.map((r) => [r.label, r.totalMin, r.intercity, r.mixed]), [
+    ['KTX·SRT', 80, true, false], ['KTX·SRT → 시외버스', 140, true, true], ['무궁화', 170, true, false], ['고속버스', 180, true, false],
+  ]);
+  assert.deepStrictEqual([routes[0].startName, routes[0].endName, routes[0].startPoint, routes[0].endPoint], ['가상중앙', '나라중앙', A, B]);
+  assert.equal(routes[0].legs[0].type, 'train');
+  assert.notEqual(routes[0].signature, routes[2].signature); // 열차 종류가 다르면 다른 길이다
+  // 시내 길에는 이런 표시가 없다.
+  const city = await search(fakeFetch(OK_BODY), tmpFiles());
+  assert.ok(city.routes.every((r) => r.intercity === false && r.startPoint === null));
+});
+
+test('다른 도시: 이어서 부르는 두 번째 호출(gap: false)은 3분 쉬기를 따지지 않는다', async () => {
+  const files = tmpFiles();
+  const opts = { minGapMs: 3 * 60 * 1000 };
+  await search(fakeFetch(INTERCITY_BODY), files, opts);
+  const other = { from: { lat: 10.2, lng: 20.2 }, to: A };
+  await assert.rejects(odsay.searchRoutes(other, { fetchJson: fakeFetch(OK_BODY).fetchJson, files, ...OPTS, ...opts }), { kind: 'wait' });
+  const second = await odsay.searchRoutes(other, { fetchJson: fakeFetch(OK_BODY).fetchJson, files, ...OPTS, ...opts, gap: false });
+  assert.equal(second.usage.count, 2);
+});

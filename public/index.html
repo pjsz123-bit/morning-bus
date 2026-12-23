@@ -3,64 +3,108 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>아침 버스 안내</title>
+  <title>길 안내</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <header>
-    <div class="modes">
-      <button type="button" id="btn-school">등교</button>
-      <button type="button" id="btn-home">집으로</button>
-    </div>
-    <div class="modes">
-      <button type="button" id="btn-live">실시간</button>
-      <button type="button" id="btn-replay">재생</button>
-    </div>
-    <p id="badge" hidden>재생 중 · 가상 자료</p>
-  </header>
+  <div class="app">
+    <header class="top">
+      <p class="brand">길 안내</p>
+      <div class="seg" role="group" aria-label="자료 고르기">
+        <button type="button" id="btn-live">실시간</button>
+        <button type="button" id="btn-replay">재생</button>
+      </div>
+    </header>
+    <p id="badge" class="replay-badge" hidden>재생 중 · 가상 자료</p>
 
-  <main>
-    <p id="context"></p>
+    <!-- 목적지를 찾아 길을 보는 화면 -->
+    <section id="screen-trip">
+      <form id="search-form" class="search" role="search">
+        <input type="search" id="q" placeholder="어디로 갈까요?" aria-label="목적지 검색" autocomplete="off" maxlength="30" enterkeyhint="search">
+        <button type="submit" id="btn-search" class="btn primary">검색</button>
+      </form>
 
-    <section id="ask" hidden>
-      <h1 id="ask-question"></h1>
-      <div id="ask-choices"></div>
-    </section>
+      <div id="origin-pick" class="hint-row" hidden>
+        <span>출발할 역이나 정류장 이름을 검색해 주세요.</span>
+        <button type="button" id="btn-origin-cancel" class="link">취소</button>
+      </div>
 
-    <section id="plan">
-      <h1 id="headline">불러오는 중…</h1>
-      <p id="warning" hidden></p>
-      <p id="estimate" hidden></p>
-      <ol id="legs"></ol>
-      <p id="message" hidden></p>
-      <p id="detail" hidden></p>
-      <div id="notes"></div>
+      <div id="shortcuts" class="chips" aria-label="바로가기"></div>
 
-      <section id="agent" hidden>
-        <p id="agent-title"></p>
-        <ol id="agent-steps"></ol>
-        <p id="agent-proposal" hidden></p>
-        <p id="agent-note" hidden></p>
-        <p id="agent-reason" hidden></p>
-        <ul id="agent-rejected"></ul>
-        <div id="agent-buttons" hidden>
-          <button type="button" id="btn-approve">이 버스로 바꾸기</button>
-          <button type="button" id="btn-reject">그대로 두기</button>
+      <div id="origin" class="origin">
+        <span id="origin-label"></span>
+        <button type="button" id="btn-origin" class="link"></button>
+      </div>
+
+      <p id="search-message" class="state" hidden></p>
+      <ul id="results" class="results" hidden></ul>
+
+      <p id="replay-step" class="step" hidden></p>
+
+      <div id="welcome" class="state" hidden>
+        <p class="state-title">어디로 갈까요?</p>
+        <p id="welcome-text"></p>
+      </div>
+
+      <div id="finding" class="card finding" hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        <p id="finding-text">길을 찾는 중…</p>
+      </div>
+
+      <article id="card" class="card" hidden>
+        <div class="card-top">
+          <span id="card-dest" class="dest"></span>
+          <button type="button" id="btn-reset" class="link">목적지 바꾸기</button>
         </div>
-        <p id="agent-result" hidden></p>
-      </section>
-
-      <button type="button" id="btn-save-home" hidden>지금 위치를 집으로 저장</button>
-      <table id="options" hidden>
-        <thead>
-          <tr><th>버스</th><th>나갈 시각</th><th>버스 도착</th><th>강의실 도착 예상</th><th>상태</th></tr>
-        </thead>
-        <tbody></tbody>
-      </table>
+        <h1 id="headline"></h1>
+        <p id="arrive" class="arrive"></p>
+        <p id="caveat" class="caveat"></p>
+        <p id="summary" class="summary"></p>
+        <ol id="legs" class="legs"></ol>
+      </article>
     </section>
 
-    <button type="button" id="btn-next" hidden>다음 상황</button>
-  </main>
+    <!-- 학교(9시까지) 화면 -->
+    <section id="screen-school" hidden>
+      <button type="button" id="btn-back" class="link back">← 검색으로 돌아가기</button>
+      <p id="school-context" class="step" hidden></p>
+
+      <div id="ask" class="card" hidden>
+        <h1 id="ask-question" class="ask-question"></h1>
+        <div id="ask-choices" class="ask-choices"></div>
+      </div>
+
+      <article id="school-card" class="card" hidden>
+        <div class="card-top"><span class="dest">학교 · 9시까지</span></div>
+        <h1 id="school-headline"></h1>
+        <p id="school-sub" class="arrive"></p>
+        <p id="school-warning" class="warning" hidden></p>
+        <ul id="school-options" class="options"></ul>
+      </article>
+    </section>
+
+    <!-- 두 화면이 함께 쓰는 부분 -->
+    <p id="message" class="state" hidden></p>
+    <p id="detail" class="foot" hidden></p>
+
+    <section id="agent" class="card agent" hidden>
+      <p class="agent-tag">Agent 제안</p>
+      <h2 id="agent-title"></h2>
+      <p id="agent-reason" class="agent-reason" hidden></p>
+      <p id="agent-note" class="agent-note" hidden></p>
+      <div id="agent-buttons" class="buttons" hidden>
+        <button type="button" id="btn-approve" class="btn primary"></button>
+        <button type="button" id="btn-reject" class="btn ghost"></button>
+      </div>
+      <p id="agent-result" class="agent-result" hidden></p>
+      <ul id="agent-details" class="agent-details"></ul>
+    </section>
+
+    <div id="notes" class="notes"></div>
+    <p id="foot" class="foot" hidden></p>
+    <button type="button" id="btn-save-home" class="btn ghost wide" hidden></button>
+    <button type="button" id="btn-next" class="btn primary wide next" hidden>다음 상황</button>
+  </div>
 
   <script src="/app.js"></script>
 </body>

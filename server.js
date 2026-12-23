@@ -11,8 +11,9 @@ const live = require('./lib/live');
 const agent = require('./lib/agent');
 const ai = require('./lib/ai');
 const approval = require('./lib/approval');
-const home = require('./lib/home');
-const homeAgent = require('./lib/home-agent');
+const trip = require('./lib/trip');
+const tripAgent = require('./lib/trip-agent');
+const places = require('./lib/places');
 const odsay = require('./lib/odsay');
 
 const HOST = '127.0.0.1';
@@ -21,7 +22,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const ROUTE_FILE = path.join(__dirname, 'data', 'private', 'my-route.json');
 const FOUND_FILE = path.join(__dirname, 'data', 'private', 'found.json');
 const REPLAY_FILE = path.join(__dirname, 'data', 'replay.json');
-const REPLAY_HOME_FILE = path.join(__dirname, 'data', 'replay-home.json');
+const REPLAY_TRIP_FILE = path.join(__dirname, 'data', 'replay-trip.json');
 
 const FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
@@ -40,23 +41,29 @@ const WALK_QUESTIONS = {
 // 재생 자료. expected(정답)는 시험에서만 쓰므로 여기서는 꺼내지 않는다.
 const replayFile = JSON.parse(fs.readFileSync(REPLAY_FILE, 'utf8'));
 const replay = { settings: replayFile.settings, routes: replayFile.routes, frames: replayFile.frames };
-const replayHome = JSON.parse(fs.readFileSync(REPLAY_HOME_FILE, 'utf8')); // 집으로 모드의 가상 자료
+const replayTrip = JSON.parse(fs.readFileSync(REPLAY_TRIP_FILE, 'utf8')); // 목적지까지 가는 길의 가상 자료
 
 const state = {
   replayIndex: 0,
   replayPlan: null,
   livePlan: null,
   liveFetch: null, // { at, result }
-  // 모드마다 Agent 실행은 하나만 기억한다. (home: 집으로 실시간, home-replay: 집으로 재생)
-  agent: { replay: null, live: null, home: null, 'home-replay': null },
+  // 모드마다 Agent 실행은 하나만 기억한다. (replay, live: 학교 / trip: 길 실시간, trip-replay: 길 재생)
+  agent: { replay: null, live: null, trip: null, 'trip-replay': null },
   liveAgentHistory: [], // 실시간 등교 모드에서 Agent가 돈 버스와 시각 [{ routeNo, busAtMin, atMs }]
   liveAgentHold: null, // Agent를 다시 돌리지 않은 이유 ('same' | 'cooldown')
-  home: { live: newHomeState(), replay: newHomeState() },
+  trip: { live: newTripState(), replay: newTripState() },
 };
 
-// 집으로 모드의 상태. 위치는 여기(메모리)에만 두고 파일이나 기록에 남기지 않는다.
-function newHomeState() {
+// 목적지까지 가는 길의 상태. 위치와 검색 결과는 여기(메모리)에만 두고 기록에 남기지 않는다.
+function newTripState() {
   return {
+    dest: null, // 목적지 { name, lat, lng }
+    origin: null, // 직접 고른 출발 위치 { name, lat, lng }. 없으면 브라우저 위치를 쓴다
+    results: null, // 방금 검색한 결과 { target: 'dest' | 'origin', list }
+    searchMessage: null,
+    inter: null, // 저장해 둔 기차·고속버스 구간 { routes, reaches, droppedFar, droppedMixed, at }
+    foundAtMin: null, // 길을 찾은 시각 (한국 시간, 그날의 분)
     index: 0, // 재생에서 몇 번째 상황인지
     plan: null, // 지금 계획 { route, setAtMin }
     shown: null, // 화면에 보여 줄 남은 시간과 길 { minutes, route }
@@ -79,7 +86,9 @@ const deps = {
   outputDir: path.join(__dirname, 'output'),
   agentTimeoutMs: agent.TIMEOUT_MS,
   searchRoutes: odsay.searchRoutes,
-  homeFile: path.join(__dirname, 'data', 'private', 'home.json'),
+  searchStations: odsay.searchStations,
+  placesFile: places.FILE,
+  homeFile: places.LEGACY_HOME_FILE, // 예전에 저장한 집 위치 (places.json 이 없을 때만 읽는다)
   now: () => Date.now(),
 };
 
@@ -244,19 +253,58 @@ function decide(body) {
   return { status: 200, body: { ok: true } };
 }
 
-// ── 집으로 모드 ──
+// ── 목적지까지 가는 길 ──
 
-const homeMode = (kind) => (kind === 'live' ? 'home' : 'home-replay');
+const tripMode = (kind) => (kind === 'live' ? 'trip' : 'trip-replay');
+const placeOpts = () => ({ file: deps.placesFile, legacyHomeFile: deps.homeFile });
+const kstMinOfDay = (ms) => Math.floor((ms + 9 * 3600 * 1000) / 60000) % 1440;
+const KIND_LABELS = { bus: '버스 정류장', subway: '지하철역', train: '기차역', expressbus: '고속버스터미널', intercitybus: '시외버스터미널', air: '공항' };
+
+// 실시간: 지금 위치(point)에서 목적지까지의 길을 찾는다.
+//   시내면 한 번 부른다. 다른 도시면 "기차·고속버스 구간"과 "출발역까지 가는 길"을 따로 불러 합친다.
+//   기차 구간은 st.inter 에 저장해 두고, 5km 넘게 움직이기 전에는 출발역까지의 길만 다시 부른다.
+async function tripSearch(st, point) {
+  const dest = st.dest;
+  let inter = st.inter && !trip.intercityStale(st.inter.at, point) ? st.inter : null;
+  let found = null;
+  if (!inter) {
+    found = await deps.searchRoutes({ from: point, to: { lat: dest.lat, lng: dest.lng } });
+    if (!found.routes.some((r) => r.intercity)) {
+      st.inter = null;
+      return found;
+    }
+    const pick = trip.pickIntercity(found.routes, dest);
+    if (pick.routes.length === 0) throw new odsay.OdsayError('none', '여기서 목적지까지 가는 대중교통 길을 찾지 못했습니다.');
+    // 출발역 하나를 고르고, 그 역에서 떠나는 길만 쓴다. (출발역마다 가는 길을 따로 부르면 한도를 너무 많이 쓴다)
+    inter = { ...pick, routes: trip.fromNearestStation(pick.routes, point), at: point };
+    st.inter = inter; // 아래 호출이 실패해도 기차 구간은 저장해 둔다
+  }
+  const station = inter.routes[0].startPoint;
+  let heads = [null]; // 이미 출발역에 있으면 가는 길이 필요 없다
+  let last = found;
+  if (live.meters(point, station) > trip.REACH_M) {
+    // 방금 기차 구간을 불렀으면 이어서 부르는 것이므로 3분 쉬기를 따지지 않는다.
+    last = await deps.searchRoutes({ from: point, to: station }, found && found.source === 'api' ? { gap: false } : {});
+    heads = last.routes.filter((r) => !r.intercity);
+    if (heads.length === 0) throw new odsay.OdsayError('none', '출발역까지 가는 대중교통 길을 찾지 못했습니다.');
+  }
+  const routes = [
+    ...heads.map((h) => trip.combine(h, inter.routes[0])),
+    ...inter.routes.slice(1).map((r) => trip.combine(heads[0], r)),
+  ].sort((a, b) => a.totalMin - b.totalMin);
+  return { routes, source: last ? last.source : 'cache', usage: last ? last.usage : null };
+}
 
 // 새 위치(point)가 왔을 때 할 일. 실시간과 재생이 같은 코드를 쓴다.
 //   300m 넘게 움직였을 때만 search()로 길을 다시 찾고, 지금 계획보다 3분 이상 빠른 후보가 있으면 Agent를 시작한다.
-async function homeAdvance(kind, point, nowMin, search) {
-  const st = state.home[kind];
-  const mode = homeMode(kind);
+//   nowMin: 지금 시각(분). 실시간은 1970년부터 센 분, 재생은 그날의 분.  clockMin: 화면에 적을 한국 시간(그날의 분)
+async function tripAdvance(kind, point, nowMin, clockMin, search) {
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
   st.skippedM = null;
   st.waitText = null;
-  if (!home.movedEnough(st.lastPoint, point)) {
-    st.skippedM = Math.round(home.movedMeters(st.lastPoint, point));
+  if (!trip.movedEnough(st.lastPoint, point)) {
+    st.skippedM = Math.round(trip.movedMeters(st.lastPoint, point));
     return;
   }
   if (deps.now() < st.retryAt) return; // 오류가 난 뒤에는 한도를 아끼려고 잠시 쉰다
@@ -273,7 +321,7 @@ async function homeAdvance(kind, point, nowMin, search) {
       return;
     }
     if (kindOf === 'near') {
-      // 오류가 아니라 집 근처에 온 것이다.
+      // 오류가 아니라 목적지 근처에 온 것이다.
       Object.assign(st, { plan: null, shown: null, lastPoint: point, message: { kind: 'empty', text } });
       state.agent[mode] = null;
       return;
@@ -290,11 +338,10 @@ async function homeAdvance(kind, point, nowMin, search) {
     return;
   }
 
-  // 심야 시간(밤 11시~새벽 4시)이 아니면 심야버스가 든 길을 뺀다. 실시간의 nowMin은 1970년부터의 분이라 한국 시간으로 바꾼다.
-  const hour = Math.floor((((kind === 'live' ? nowMin + 9 * 60 : nowMin) % 1440) + 1440) % 1440 / 60);
-  const night = home.withoutNightBuses(found.routes, hour);
+  // 심야 시간(밤 11시~새벽 4시)이 아니면 심야버스가 든 길을 뺀다.
+  const night = trip.withoutNightBuses(found.routes, Math.floor(clockMin / 60));
   found = { ...found, routes: night.routes };
-  Object.assign(st, { message: null, lastPoint: point, searches: st.searches + 1, source: found.source, usage: found.usage || null, nightDropped: night.dropped });
+  Object.assign(st, { message: null, lastPoint: point, searches: st.searches + 1, source: found.source, usage: found.usage || st.usage, nightDropped: night.dropped, foundAtMin: clockMin });
   if (found.routes.length === 0) {
     st.message = { kind: 'error', text: '지금 다니는 대중교통 길을 찾지 못했습니다.' };
     return;
@@ -307,19 +354,19 @@ async function homeAdvance(kind, point, nowMin, search) {
     state.agent[mode] = null;
     return;
   }
-  const found3 = home.candidates(st.plan, found.routes, nowMin);
+  const found3 = trip.candidates(st.plan, found.routes, nowMin);
   st.shown = { minutes: found3.current.minutes, route: found3.current.route };
   if (found3.list.length === 0) state.agent[mode] = null; // 3분 이상 빠른 길이 없으면 Agent는 시작하지 않는다
-  else startHomeAgent(kind, found3, nowMin);
+  else startTripAgent(kind, found3, nowMin);
 }
 
-function startHomeAgent(kind, { current, list }, nowMin) {
-  const st = state.home[kind];
-  const mode = homeMode(kind);
+function startTripAgent(kind, { current, list }, nowMin) {
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
   const run = {
-    id: crypto.randomUUID(), kind: 'home', mode, status: 'running', steps: [], proposal: null, keep: null, failure: null, decision: null, totalMs: null,
-    candidates: list.map((c) => ({ id: c.id, ...home.summary(c.route), gainMin: c.gainMin })),
-    from: home.summary(current.route, current.minutes), // 기록에는 노선, 시간, 환승, 걷는 거리만 남긴다
+    id: crypto.randomUUID(), kind: 'trip', mode, status: 'running', steps: [], proposal: null, keep: null, failure: null, decision: null, totalMs: null,
+    candidates: list.map((c) => ({ id: c.id, ...trip.summary(c.route), gainMin: c.gainMin })),
+    from: trip.summary(current.route, current.minutes), // 기록에는 노선, 시간, 환승, 걷는 거리만 남긴다
     to: null,
     apply: () => {
       const route = run.proposal.candidate.route;
@@ -328,7 +375,7 @@ function startHomeAgent(kind, { current, list }, nowMin) {
     },
   };
   state.agent[mode] = run;
-  homeAgent.run({ current, list, mode }, {
+  tripAgent.run({ current, list, mode }, {
     askAi: deps.askAi,
     logFile: path.join(deps.outputDir, 'agent.jsonl'),
     timeoutMs: deps.agentTimeoutMs,
@@ -338,7 +385,7 @@ function startHomeAgent(kind, { current, list }, nowMin) {
     run.keep = result.keep;
     run.failure = result.failure;
     run.totalMs = result.totalMs;
-    if (result.proposal) run.to = home.summary(result.proposal.candidate.route);
+    if (result.proposal) run.to = trip.summary(result.proposal.candidate.route);
   }, () => {
     run.failure = 'Agent를 실행하지 못했습니다';
   }).finally(() => {
@@ -346,90 +393,203 @@ function startHomeAgent(kind, { current, list }, nowMin) {
   });
 }
 
-function presentHomeAgent(run) {
+const withTime = (c) => ({ ...c, time: trip.duration(c.minutes) });
+
+function presentTripAgent(run) {
   const p = run.proposal;
   return {
     id: run.id,
-    kind: 'home',
+    kind: 'trip',
     status: run.status,
-    candidates: run.candidates,
+    candidates: run.candidates.map(withTime),
     failure: run.failure,
     decision: run.decision,
     seconds: run.totalMs === null ? null : Math.round(run.totalMs / 100) / 10,
     keep: run.keep,
-    proposal: p && { byAi: p.byAi, id: p.id, ...home.summary(p.candidate.route), gainMin: p.candidate.gainMin, reason: p.reason, rejected: p.rejected },
+    proposal: p && { byAi: p.byAi, id: p.id, ...withTime(trip.summary(p.candidate.route)), gainMin: p.candidate.gainMin, reason: p.reason, rejected: p.rejected },
   };
 }
 
-function homeView(kind) {
-  const st = state.home[kind];
-  const mode = homeMode(kind);
-  const out = { mode, notes: [] };
+// 화면에 보낼 내용. 좌표는 보내지 않는다.
+function tripView(kind) {
+  const st = state.trip[kind];
+  const mode = tripMode(kind);
+  const out = { mode, notes: [], foot: [] };
   if (kind === 'replay') {
-    const frame = replayHome.frames[st.index];
-    out.context = `${st.index + 1}/${replayHome.frames.length} · ${frame.title} · 지금 ${plan.clock(plan.toMin(frame.now))}`;
-    out.isLast = st.index === replayHome.frames.length - 1;
+    const frame = replayTrip.frames[st.index];
+    out.searchHint = replayTrip.search.hint;
+    out.shortcuts = { home: true, recent: [] };
+    if (st.dest) out.replay = { step: `${st.index + 1}/${replayTrip.frames.length}`, title: frame.title, clock: plan.clock(plan.toMin(frame.now)), isLast: st.index === replayTrip.frames.length - 1 };
   } else {
-    out.context = '지금 위치 → 집 · 300m 넘게 움직이면 다시 찾습니다';
-    out.hasHome = home.validPoint(readJson(deps.homeFile));
+    const saved = places.load(placeOpts());
+    out.shortcuts = { home: Boolean(saved.home), recent: saved.recent.map((r) => r.name) };
     out.refreshMs = REFRESH_MS;
   }
-  if (st.shown) {
-    out.headline = home.headline(st.shown.minutes, st.shown.route);
-    out.estimate = `예상 시간입니다 · 환승 ${st.shown.route.transfers}번 · 걷기 ${st.shown.route.walkM}m`;
-    out.legs = home.legLines(st.shown.route);
+  out.dest = st.dest ? st.dest.name : null;
+  out.origin = { manual: Boolean(st.origin), name: st.origin ? st.origin.name : null };
+  out.results = st.results && {
+    target: st.results.target,
+    items: st.results.list.map((s, id) => ({ id, name: s.name, kind: KIND_LABELS[s.kind] || '', area: s.area, line: s.line })),
+  };
+  if (st.searchMessage) out.searchMessage = st.searchMessage;
+
+  if (st.shown && st.dest) {
+    const route = st.shown.route;
+    const ride = route.intercity ? route.legs.find((l) => ['train', 'expressbus', 'intercitybus', 'air'].includes(l.type)) : null;
+    const reaches = !route.intercity || !st.inter || st.inter.reaches;
+    out.card = {
+      // 도착역이 목적지와 다르면 큰 글씨는 "도착역까지"의 시간이다.
+      headline: trip.headline(reaches ? st.dest.name : route.endName || st.dest.name, st.shown.minutes),
+      arrive: st.foundAtMin === null ? '' : `${trip.clock(st.foundAtMin + st.shown.minutes)} 도착 예상`,
+      caveat: ['예상', ride ? `${trip.BADGES[ride.type]} 기다리는 시간 제외` : '', reaches ? '' : '역에서 목적지까지는 들어 있지 않습니다'].filter(Boolean).join(' · '),
+      summary: `${route.label} · 환승 ${route.transfers}번 · 걷기 ${route.walkM}m`,
+      legs: trip.legCards(route),
+    };
+    if (st.foundAtMin !== null) out.foot.push(`${trip.clock(st.foundAtMin)}에 찾음`);
+    if (kind === 'live') out.foot.push(st.origin ? '직접 고른 위치에서 찾았습니다' : `${trip.MOVE_M}m 움직이면 다시 찾습니다`);
   }
+  if (kind === 'live' && st.usage) out.foot.push(`오늘 남은 검색 ${Math.max(0, st.usage.limit - st.usage.count)}번`);
   if (st.message) out.message = st.message;
-  if (st.skippedM !== null) out.notes.push(`지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직였습니다. ${home.MOVE_M}m를 넘지 않아 다시 찾지 않았습니다.`);
+  if (st.skippedM !== null && !st.origin) out.notes.push(`지난번에 길을 찾은 곳에서 ${st.skippedM}m 움직였습니다. ${trip.MOVE_M}m를 넘지 않아 다시 찾지 않았습니다.`);
   if (st.waitText) out.notes.push(`300m 넘게 움직였지만 ${st.waitText} (길찾기 사이에 3분을 쉽니다)`);
   if (st.nightDropped > 0) out.notes.push(`심야버스 길 ${st.nightDropped}개는 뺐습니다`);
+  if (st.shown && st.shown.route.intercity && st.inter) {
+    if (st.inter.droppedFar > 0) out.notes.push(`도착역이 목적지에서 먼 길 ${st.inter.droppedFar}개는 뺐습니다`);
+    if (st.inter.droppedMixed > 0) out.notes.push(`기차와 버스를 갈아타는 길 ${st.inter.droppedMixed}개는 갈아타는 사이의 이동 시간이 없어서 뺐습니다`);
+  }
   if (st.source === 'cache') out.notes.push('같은 곳에서 찾은 적이 있어 저장해 둔 결과를 썼습니다.');
   if (st.source === 'sample') out.notes.push('만드는 동안 쓰는 저장된 응답입니다. 지금 위치에서 찾은 길이 아닙니다.');
-  if (kind === 'live' && st.usage) out.notes.push(`오늘 길찾기 ${st.usage.count}/${st.usage.limit}번 사용`);
   const run = state.agent[mode];
-  if (run) out.agent = presentHomeAgent(run);
+  if (run) out.agent = presentTripAgent(run);
   return out;
 }
 
 // 재생: 지금 상황(frame)의 가상 위치와 가상 길로 한 걸음 나아간다.
-function replayHomeStep() {
-  const st = state.home.replay;
-  const frame = replayHome.frames[st.index];
-  return homeAdvance('replay', frame.position, plan.toMin(frame.now), async () => ({
+function replayTripStep() {
+  const st = state.trip.replay;
+  const frame = replayTrip.frames[st.index];
+  const nowMin = plan.toMin(frame.now);
+  return tripAdvance('replay', frame.position, nowMin, nowMin, async () => ({
     routes: odsay.parseRoutes({ result: { path: frame.paths } }),
     source: 'replay',
   }));
 }
 
-function resetHome(kind) {
-  state.home[kind] = newHomeState();
-  state.agent[homeMode(kind)] = null;
+function resetTrip(kind) {
+  state.trip[kind] = newTripState();
+  state.agent[tripMode(kind)] = null;
+}
+
+// 길에 관한 것만 처음으로 돌린다. (목적지, 출발 위치, 검색 결과는 그대로)
+function clearRoute(kind) {
+  const st = state.trip[kind];
+  const keep = { dest: st.dest, origin: st.origin, results: st.results, searchMessage: st.searchMessage, usage: st.usage };
+  state.trip[kind] = { ...newTripState(), ...keep };
+  state.agent[tripMode(kind)] = null;
+}
+
+// 지금 아는 위치로 길을 찾는다. 동시에 여러 번 와도 길찾기는 한 번만 한다.
+async function tripLocate(kind, point) {
+  const st = state.trip[kind];
+  if (!st.dest) return;
+  if (kind === 'replay') return replayTripStep();
+  const from = st.origin ? { lat: st.origin.lat, lng: st.origin.lng } : point;
+  if (!trip.validPoint(from)) return;
+  if (!st.busy) {
+    const nowMs = deps.now();
+    st.busy = tripAdvance('live', from, nowMs / 60000, kstMinOfDay(nowMs), () => tripSearch(st, from)).finally(() => { st.busy = null; });
+  }
+  await st.busy;
+}
+
+const kindOfBody = (body) => (body && body.mode === 'trip' ? 'live' : 'replay');
+
+// 이름으로 역·정류장을 찾는다. 검색어는 기록하지 않는다. target: 'dest'(목적지) | 'origin'(출발 위치)
+async function tripFind(body) {
+  const kind = kindOfBody(body);
+  const st = state.trip[kind];
+  const q = typeof (body && body.q) === 'string' ? body.q.trim().slice(0, 30) : '';
+  const target = body && body.target === 'origin' && kind === 'live' ? 'origin' : 'dest';
+  st.results = null;
+  st.searchMessage = null;
+  if ([...q].length < 2) {
+    st.searchMessage = { kind: 'empty', text: '검색어를 두 글자 이상 넣어 주세요.' };
+    return tripView(kind);
+  }
+  let list;
+  if (kind === 'replay') {
+    list = replayTrip.search.results; // 재생에서는 무엇을 검색하든 가상 결과가 나온다
+  } else {
+    try {
+      const found = await deps.searchStations(q);
+      list = found.stations;
+      if (found.usage) st.usage = found.usage;
+    } catch (err) {
+      st.searchMessage = { kind: 'error', text: err instanceof odsay.OdsayError ? err.message : '검색하는 중에 문제가 생겼습니다.' };
+      return tripView(kind);
+    }
+  }
+  if (list.length === 0) st.searchMessage = { kind: 'empty', text: '찾은 곳이 없습니다. 역이나 정류장 이름으로 다시 검색해 주세요.' };
+  else st.results = { target, list: list.slice(0, 20) };
+  return tripView(kind);
+}
+
+function setDest(kind, place, remember) {
+  const st = state.trip[kind];
+  st.dest = { name: place.name, lat: place.lat, lng: place.lng };
+  st.results = null;
+  st.searchMessage = null;
+  clearRoute(kind);
+  if (remember && kind === 'live') places.addRecent(place, placeOpts());
+}
+
+// 검색 결과에서 하나를 고른다. 목적지를 고르면 최근 고른 곳에 넣고, 출발 위치를 고르면 "직접 고른 위치"가 된다.
+async function tripChoose(body) {
+  const kind = kindOfBody(body);
+  const st = state.trip[kind];
+  const place = st.results && Number.isInteger(body && body.id) ? st.results.list[body.id] : null;
+  if (!place) return { status: 404, body: { ok: false, text: '고를 수 없는 곳입니다. 다시 검색해 주세요.' } };
+  if (st.results.target === 'origin') {
+    st.origin = { name: place.name, lat: place.lat, lng: place.lng };
+    st.results = null;
+    clearRoute(kind);
+  } else {
+    setDest(kind, place, true);
+  }
+  await tripLocate(kind, null);
+  return { status: 200, body: tripView(kind) };
+}
+
+// 바로가기: 집, 최근 고른 곳
+async function tripShortcut(body) {
+  const kind = kindOfBody(body);
+  let place = null;
+  if (kind === 'replay') place = body && body.which === 'home' ? replayTrip.home : null;
+  else {
+    const saved = places.load(placeOpts());
+    if (body && body.which === 'home') place = saved.home;
+    if (body && body.which === 'recent' && Number.isInteger(body.index)) place = saved.recent[body.index] || null;
+  }
+  if (!place) return { status: 404, body: { ok: false, text: '저장된 곳이 없습니다.' } };
+  setDest(kind, place, body.which === 'recent');
+  await tripLocate(kind, null);
+  return { status: 200, body: tripView(kind) };
 }
 
 // 실시간: 브라우저가 보낸 지금 위치를 받는다. 위치는 메모리에만 두고 기록하지 않는다.
-async function homePosition(body) {
+async function tripPosition(body) {
   const point = { lat: body && body.lat, lng: body && body.lng };
-  if (!home.validPoint(point)) return { status: 400, body: { ok: false, text: '위치 값이 올바르지 않습니다.' } };
-  const homePoint = readJson(deps.homeFile);
-  if (!home.validPoint(homePoint)) return { status: 200, body: homeView('live') };
-  const st = state.home.live;
-  // 동시에 여러 번 와도 길찾기는 한 번만 한다.
-  if (!st.busy) {
-    st.busy = homeAdvance('live', point, deps.now() / 60000, () => deps.searchRoutes({ from: point, to: { lat: homePoint.lat, lng: homePoint.lng } }))
-      .finally(() => { st.busy = null; });
-  }
-  await st.busy;
-  return { status: 200, body: homeView('live') };
+  if (!trip.validPoint(point)) return { status: 400, body: { ok: false, text: '위치 값이 올바르지 않습니다.' } };
+  await tripLocate('live', point);
+  return { status: 200, body: tripView('live') };
 }
 
 // "지금 위치를 집으로 저장": data/private/ 에만 저장한다.
 function saveHome(body) {
   const point = { lat: body && body.lat, lng: body && body.lng };
-  if (!home.validPoint(point)) return { status: 400, body: { ok: false, text: '위치 값이 올바르지 않습니다.' } };
-  fs.mkdirSync(path.dirname(deps.homeFile), { recursive: true });
-  fs.writeFileSync(deps.homeFile, JSON.stringify(point, null, 2) + '\n');
-  resetHome('live');
-  return { status: 200, body: { ok: true } };
+  if (!trip.validPoint(point)) return { status: 400, body: { ok: false, text: '위치 값이 올바르지 않습니다.' } };
+  places.setHome(point, placeOpts());
+  return { status: 200, body: tripView('live') };
 }
 
 function replayView() {
@@ -576,10 +736,8 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/api/state') {
       return sendJson(res, 200, url.searchParams.get('mode') === 'live' ? await liveView() : replayView());
     }
-    if (req.method === 'GET' && url.pathname === '/api/home/state') {
-      if (url.searchParams.get('mode') === 'home') return sendJson(res, 200, homeView('live'));
-      if (state.home.replay.searches === 0 && !state.home.replay.message) await replayHomeStep(); // 첫 상황
-      return sendJson(res, 200, homeView('replay'));
+    if (req.method === 'GET' && url.pathname === '/api/trip/state') {
+      return sendJson(res, 200, tripView(url.searchParams.get('mode') === 'trip' ? 'live' : 'replay'));
     }
     if (req.method === 'POST') {
       if (!String(req.headers['content-type'] || '').startsWith('application/json')) return sendJson(res, 415, { ok: false });
@@ -592,20 +750,36 @@ const server = http.createServer(async (req, res) => {
         }
         return sendJson(res, 200, replayView());
       }
-      if (url.pathname === '/api/home/replay/next') {
-        const index = (state.home.replay.index + 1) % replayHome.frames.length;
-        if (index === 0) resetHome('replay'); // 처음부터 다시
-        state.home.replay.index = index;
-        await replayHomeStep();
-        return sendJson(res, 200, homeView('replay'));
+      if (url.pathname === '/api/trip/replay/next') {
+        const st = state.trip.replay;
+        if (!st.dest) return sendJson(res, 200, tripView('replay'));
+        const index = (st.index + 1) % replayTrip.frames.length;
+        if (index === 0) resetTrip('replay'); // 처음부터 다시: 검색부터
+        else {
+          st.index = index;
+          await replayTripStep();
+        }
+        return sendJson(res, 200, tripView('replay'));
       }
-      if (url.pathname === '/api/home/position') {
-        const result = await homePosition(body);
+      if (url.pathname === '/api/trip/search') return sendJson(res, 200, await tripFind(body));
+      if (url.pathname === '/api/trip/choose' || url.pathname === '/api/trip/shortcut' || url.pathname === '/api/trip/position' || url.pathname === '/api/trip/home') {
+        const run = { '/api/trip/choose': tripChoose, '/api/trip/shortcut': tripShortcut, '/api/trip/position': tripPosition, '/api/trip/home': saveHome }[url.pathname];
+        const result = await run(body);
         return sendJson(res, result.status, result.body);
       }
-      if (url.pathname === '/api/home/save') {
-        const result = saveHome(body);
-        return sendJson(res, result.status, result.body);
+      if (url.pathname === '/api/trip/origin/clear') { // 직접 고른 위치를 지우고 다시 브라우저 위치를 쓴다
+        const kind = kindOfBody(body);
+        state.trip[kind].origin = null;
+        state.trip[kind].results = null;
+        clearRoute(kind);
+        return sendJson(res, 200, tripView(kind));
+      }
+      if (url.pathname === '/api/trip/reset') { // 목적지를 지우고 검색 화면으로
+        const kind = kindOfBody(body);
+        const { origin, usage } = state.trip[kind];
+        resetTrip(kind);
+        Object.assign(state.trip[kind], { origin, usage });
+        return sendJson(res, 200, tripView(kind));
       }
       if (url.pathname === '/api/decision') {
         const result = decide(body);
@@ -640,4 +814,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { server, state, deps, HOST, syncAgent, resetHome };
+module.exports = { server, state, deps, HOST, syncAgent, resetTrip };

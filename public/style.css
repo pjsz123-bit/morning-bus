@@ -318,3 +318,14 @@ svg { display: block; }
   body.has-map .map-notes { left: var(--s3); bottom: var(--s3); }
   body.has-map .map-virtual { right: var(--s3); }
 }
+
+/* ── 휴대폰 ── 손가락으로 누르는 화면에서는 누르는 곳을 44px 이상으로 한다. 지도도 조금 키운다. */
+@media (pointer: coarse), (max-width: 37.5rem) {
+  .seg button { min-height: 2.75rem; padding: 0 1rem; }
+  .link { min-height: 2.75rem; padding: 0 0.5rem; margin-right: -0.5rem; }
+  .map-btn { min-height: 2.75rem; padding: 0 1rem; }
+  .map .leaflet-bar a, .map .leaflet-touch .leaflet-bar a { width: 2.75rem; height: 2.75rem; line-height: 2.75rem; font-size: 1.5rem; }
+  .map-panel { height: 18rem; }
+}
+/* 홈 화면에서 전체 화면으로 열었을 때: 화면의 둥근 모서리와 아래 막대에 가리지 않게 한다. */
+.app { padding-left: max(var(--s4), env(safe-area-inset-left)); padding-right: max(var(--s4), env(safe-area-inset-right)); padding-bottom: max(2.5rem, calc(env(safe-area-inset-bottom) + 1.5rem)); }

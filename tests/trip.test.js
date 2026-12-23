@@ -597,7 +597,8 @@ test('다른 도시: 출발역까지 가는 길과 기차 구간을 합친다. �
   const alone = trip.combine(null, rail('무궁화', 160, '가상중앙', CENTRAL));
   assert.deepStrictEqual([alone.label, alone.totalMin, alone.transfers], ['무궁화', 160, 0]);
   // 기록과 AI에게 보내는 요약에는 역 이름과 좌표가 없다.
-  assert.deepStrictEqual(trip.summary(joined), { label: '버스 1번 → 무궁화', minutes: 172, transfers: 1, walkM: 200 });
+  // 요금(fare)은 개인정보가 아니라서 들어간다. 이 가짜 길에는 요금이 없어서 null 이다.
+  assert.deepStrictEqual(trip.summary(joined), { label: '버스 1번 → 무궁화', minutes: 172, transfers: 1, walkM: 200, fare: null });
 });
 
 // ── 지도 (코드만) ──

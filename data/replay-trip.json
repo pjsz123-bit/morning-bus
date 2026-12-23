@@ -1,5 +1,5 @@
 {
- "note": "발표용 가상 자료. 실제 좌표, 역, 노선, 시간이 아니다. 좌표는 실제 지역과 상관없이 지어낸 값이고, 지도에 선을 그리는 데만 쓴다. paths 는 ODsay 길찾기 응답의 path 와 같은 모양이고, 일부러 시간순이 아니게 섞어 두었다. 재생에서는 무엇을 검색하든 아래 search.results 가 나오고, 어느 것을 골라도 같은 frames 가 이어진다.",
+ "note": "발표용 가상 자료. 실제 좌표, 역, 노선, 시간, 요금이 아니다. 좌표는 실제 지역과 상관없이 지어낸 값이고, 지도에 선을 그리는 데만 쓴다. paths 는 ODsay 길찾기 응답의 path 와 같은 모양이고, 일부러 시간순이 아니게 섞어 두었다. 재생에서는 무엇을 검색하든 아래 search.results 가 나오고, 어느 것을 골라도 같은 frames 가 이어진다.",
  "search": {
   "hint": "가상마을",
   "results": [
@@ -48,6 +48,7 @@
      "info": {
       "totalTime": 48,
       "totalWalk": 650,
+      "payment": 1500,
       "busTransitCount": 1,
       "subwayTransitCount": 0
      },
@@ -195,6 +196,7 @@
      "info": {
       "totalTime": 42,
       "totalWalk": 800,
+      "payment": 1650,
       "busTransitCount": 1,
       "subwayTransitCount": 1
      },
@@ -348,6 +350,7 @@
      "info": {
       "totalTime": 39,
       "totalWalk": 600,
+      "payment": 1650,
       "busTransitCount": 1,
       "subwayTransitCount": 1
      },
@@ -491,6 +494,7 @@
      "info": {
       "totalTime": 46,
       "totalWalk": 550,
+      "payment": 1500,
       "busTransitCount": 1,
       "subwayTransitCount": 0
      },
@@ -648,6 +652,7 @@
      "info": {
       "totalTime": 30,
       "totalWalk": 450,
+      "payment": 1500,
       "busTransitCount": 1,
       "subwayTransitCount": 0
      },
@@ -765,6 +770,7 @@
      "info": {
       "totalTime": 28,
       "totalWalk": 750,
+      "payment": 1650,
       "busTransitCount": 2,
       "subwayTransitCount": 1
      },
@@ -919,6 +925,7 @@
      "info": {
       "totalTime": 32,
       "totalWalk": 500,
+      "payment": 1650,
       "busTransitCount": 1,
       "subwayTransitCount": 1
      },
@@ -1062,6 +1069,7 @@
      "info": {
       "totalTime": 24,
       "totalWalk": 500,
+      "payment": 1650,
       "busTransitCount": 1,
       "subwayTransitCount": 1
      },
@@ -1180,6 +1188,7 @@
      "info": {
       "totalTime": 21,
       "totalWalk": 700,
+      "payment": 1650,
       "busTransitCount": 2,
       "subwayTransitCount": 1
      },
@@ -1319,6 +1328,7 @@
      "info": {
       "totalTime": 17,
       "totalWalk": 300,
+      "payment": 1900,
       "busTransitCount": 1,
       "subwayTransitCount": 0
      },

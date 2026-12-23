@@ -2,8 +2,18 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>길 안내</title>
+  <!-- 휴대폰의 "홈 화면에 추가": 안드로이드는 manifest 를, 아이폰은 아래 apple- 표시를 읽는다. 주소창 없이 전체 화면으로 열린다. -->
+  <!-- use-credentials: 터널 앞의 이메일 로그인을 지난 뒤에도 manifest 를 받을 수 있게 로그인 쿠키를 함께 보낸다. -->
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+  <meta name="theme-color" content="#f1f3f6">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="길 안내">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
   <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
   <link rel="stylesheet" href="/style.css">
 </head>

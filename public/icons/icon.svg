@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- 길 안내 아이콘. 직접 그린 것: 파란 바탕, 출발 점에서 목적지 핀까지 꺾여 가는 흰 길. 가장자리가 잘려도 되게 그림은 가운데 60% 안에 둔다. -->
+  <rect width="512" height="512" fill="#1a56c4"/>
+  <path d="M164 366 H300 a48 48 0 0 0 48 -48 V246" fill="none" stroke="#fff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="164" cy="366" r="34" fill="#fff"/>
+  <circle cx="164" cy="366" r="15" fill="#1a56c4"/>
+  <path d="M348 268 C348 268 284 204 284 162 a64 64 0 0 1 128 0 C412 204 348 268 348 268 Z" fill="#fff"/>
+  <circle cx="348" cy="162" r="24" fill="#1a56c4"/>
+</svg>

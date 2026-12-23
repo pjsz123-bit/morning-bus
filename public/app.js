@@ -464,7 +464,7 @@ function tripParts(view) {
     place: cut < 0 ? view.dest : card.headline.slice(0, cut),
     time: cut < 0 ? card.headline : card.headline.slice(cut + 3),
     label: summary.slice(0, -2).join(' · '),
-    facts: summary.slice(-2),
+    facts: [...summary.slice(-2), ...(card.fare ? [card.fare] : [])], // 환승, 걷기, (있으면) 요금
     legs,
     bar: legs.map((leg) => ({ type: leg.type, min: leg.min, time: leg.time, name: leg.type === 'walk' ? leg.name : leg.title })),
   };
@@ -482,7 +482,7 @@ function tripCompare(view, candidates, proposed) {
     exact: false,
     minutes: c.minutes,
     time: c.time,
-    meta: `환승 ${c.transfers}번 · 걷기 ${c.walkM}m`,
+    meta: [`환승 ${c.transfers}번`, `걷기 ${c.walkM}m`, c.fare, c.fareDiff && c.fareDiff !== '요금 같음' ? `(${c.fareDiff})` : ''].filter(Boolean).join(' · ').replace(' · (', ' ('),
     gain: `${c.gainMin}분 빠름`,
     pick: proposed,
   }));
@@ -496,7 +496,7 @@ function tripAgentCard(a, view) {
   const keep = a.keep;
   // 승인한 뒤에는 화면의 길이 이미 바뀐 길이라서 견주지 않는다.
   const compare = a.decision === 'approved' ? [] : tripCompare(view, p ? [p] : a.candidates, Boolean(p));
-  const candidates = compare.length > 0 ? [] : a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${c.gainMin}분 빠름) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m`);
+  const candidates = compare.length > 0 ? [] : a.candidates.map((c) => `${c.label} · ${c.time} 예상 (${c.gainMin}분 빠름) · 환승 ${c.transfers}번 · 걷기 ${c.walkM}m${c.fare ? ` · ${c.fare}` : ''}`);
   const rejected = ((p || keep || {}).rejected || []).map((r) => `"${r.label}"을 고르지 않은 이유: ${r.reason}`);
   const card = { id: a.id, running, compare, canDecide: false, approveText: '이 길로 바꾸기', rejectText: '그대로 가기', reason: '', note: '', result: '', details: [] };
   if (running) {
@@ -506,7 +506,7 @@ function tripAgentCard(a, view) {
     card.title = `"${p.label}" 길로 바꾸면 ${p.gainMin}분 빨라요`;
     card.reason = p.reason;
     card.note = p.byAi ? '' : `AI 제안 없음 · 코드가 고른 가장 빠른 후보입니다. (${a.failure})`;
-    card.details = [...(compare.length > 0 ? [] : [`${p.time} 예상 · 환승 ${p.transfers}번 · 걷기 ${p.walkM}m`]), ...rejected, `Agent가 걸린 시간 ${a.seconds}초`];
+    card.details = [...(compare.length > 0 ? [] : [`${p.time} 예상 · 환승 ${p.transfers}번 · 걷기 ${p.walkM}m${p.fare ? ` · ${p.fare}` : ''}`]), ...rejected, `Agent가 걸린 시간 ${a.seconds}초`];
     card.canDecide = !a.decision;
     if (a.decision === 'approved') card.result = '승인했어요. 계획을 이 길로 바꿨습니다.';
     if (a.decision === 'rejected') card.result = '그대로 가기로 했어요. 계획은 바뀌지 않았습니다.';

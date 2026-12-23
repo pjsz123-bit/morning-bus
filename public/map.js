@@ -53,7 +53,7 @@ const RouteMap = (() => {
 
   function fit(bounds) {
     // 위쪽은 버튼, 아래쪽은 안내 글이 가리므로 여백을 더 둔다.
-    map.fitBounds(bounds, { paddingTopLeft: [44, 52], paddingBottomRight: [44, 84], maxZoom: 17, animate: false });
+    map.fitBounds(bounds, { paddingTopLeft: [64, 64], paddingBottomRight: [44, 84], maxZoom: 17, animate: false });
   }
 
   // 배경 지도를 켜거나 끈다. 타일이 하나도 오지 않고 오류만 나면 끄고, 선만 보여 준다.

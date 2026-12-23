@@ -32,6 +32,9 @@ const FILES = {
   // 지도 라이브러리 Leaflet 1.9.4 (public/vendor/leaflet/ 에 파일로 둔다. 밖에서 불러오지 않는다)
   '/vendor/leaflet/leaflet.js': ['vendor/leaflet/leaflet.js', 'text/javascript; charset=utf-8'],
   '/vendor/leaflet/leaflet.css': ['vendor/leaflet/leaflet.css', 'text/css; charset=utf-8'],
+  // 휴대폰의 "홈 화면에 추가"에 쓰는 설정 파일과 아이콘 (아이콘은 public/icons/icon.svg 로 직접 그린 것)
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  ...Object.fromEntries(['icon-192.png', 'icon-512.png', 'apple-touch-icon.png'].map((name) => [`/icons/${name}`, [`icons/${name}`, 'image/png']])),
   ...Object.fromEntries(['layers.png', 'layers-2x.png', 'marker-icon.png', 'marker-icon-2x.png', 'marker-shadow.png'].map((name) => [`/vendor/leaflet/images/${name}`, [`vendor/leaflet/images/${name}`, 'image/png']])),
 };
 const TILE_ORIGIN = 'https://tile.openstreetmap.org'; // 실시간 모드의 배경 지도. 화면이 받는 바깥 자료는 이것 하나뿐이다 (data: 는 Leaflet 이 타일을 치울 때 쓰는 빈 그림)
@@ -100,7 +103,16 @@ const deps = {
   placesFile: places.FILE,
   homeFile: places.LEGACY_HOME_FILE, // 예전에 저장한 집 위치 (places.json 이 없을 때만 읽는다)
   now: () => Date.now(),
+  // 휴대폰에서 열기: PHONE=1 로 켰을 때만 Cloudflare quick tunnel 주소로 온 요청을 받는다. 평소에는 내 컴퓨터 주소만 받는다.
+  phone: process.env.PHONE === '1',
 };
+
+// quick tunnel 의 주소는 켤 때마다 바뀌는 "이름.trycloudflare.com" 이다. 누가 들어올 수 있는지는 터널의 --allowed-mail 이 정한다(이 서버는 확인하지 못한다).
+const TUNNEL_HOST = /^[a-z0-9-]+\.trycloudflare\.com$/;
+function allowedHost(host, port) {
+  if (host === `${HOST}:${port}` || host === `localhost:${port}`) return true;
+  return deps.phone === true && TUNNEL_HOST.test(host);
+}
 
 function readJson(file) {
   try {
@@ -379,7 +391,7 @@ function startTripAgent(kind, { current, list }, nowMin) {
   const mode = tripMode(kind);
   const run = {
     id: crypto.randomUUID(), kind: 'trip', mode, status: 'running', steps: [], proposal: null, keep: null, failure: null, decision: null, totalMs: null,
-    candidates: list.map((c) => ({ id: c.id, ...trip.summary(c.route), gainMin: c.gainMin })),
+    candidates: list.map((c) => ({ id: c.id, ...trip.summary(c.route), gainMin: c.gainMin, fareDiff: c.fareDiff || '' })),
     from: trip.summary(current.route, current.minutes), // 기록에는 노선, 시간, 환승, 걷는 거리만 남긴다
     to: null,
     apply: () => {
@@ -407,7 +419,8 @@ function startTripAgent(kind, { current, list }, nowMin) {
   });
 }
 
-const withTime = (c) => ({ ...c, time: trip.duration(c.minutes) });
+// 화면에 보낼 때: 걸리는 시간과 요금을 글로 바꾼다. ("요금 3,400원", 모르면 빈 글)
+const withTime = (c) => ({ ...c, time: trip.duration(c.minutes), fare: trip.fareText(c.fare) });
 
 function presentTripAgent(run) {
   const p = run.proposal;
@@ -420,7 +433,7 @@ function presentTripAgent(run) {
     decision: run.decision,
     seconds: run.totalMs === null ? null : Math.round(run.totalMs / 100) / 10,
     keep: run.keep,
-    proposal: p && { byAi: p.byAi, id: p.id, ...withTime(trip.summary(p.candidate.route)), gainMin: p.candidate.gainMin, reason: p.reason, rejected: p.rejected },
+    proposal: p && { byAi: p.byAi, id: p.id, ...withTime(trip.summary(p.candidate.route)), gainMin: p.candidate.gainMin, fareDiff: p.candidate.fareDiff || '', reason: p.reason, rejected: p.rejected },
   };
 }
 
@@ -476,6 +489,7 @@ function tripView(kind) {
       arrive: st.foundAtMin === null ? '' : `${trip.clock(st.foundAtMin + st.shown.minutes)} 도착 예상`,
       caveat: ['예상', ride ? `${trip.BADGES[ride.type]} 기다리는 시간 제외` : '', reaches ? '' : '역에서 목적지까지는 들어 있지 않습니다'].filter(Boolean).join(' · '),
       summary: `${route.label} · 환승 ${route.transfers}번 · 걷기 ${route.walkM}m`,
+      fare: trip.fareText(route.fare), // "요금 3,400원". 요금이 없는 길은 빈 글이고 화면은 칩을 뺀다
       legs: trip.legCards(route),
     };
     if (st.foundAtMin !== null) out.foot.push(`${trip.clock(st.foundAtMin)}에 찾음`);
@@ -786,10 +800,10 @@ function readBody(req) {
 
 const server = http.createServer(async (req, res) => {
   try {
-    // 다른 사이트가 이 서버를 몰래 부르지 못하게, 주소가 내 컴퓨터일 때만 답한다.
-    const host = req.headers.host || '';
+    // 다른 사이트가 이 서버를 몰래 부르지 못하게, 주소가 내 컴퓨터일 때만 답한다. (PHONE=1 이면 터널 주소도)
+    const host = String(req.headers.host || '').toLowerCase();
     const port = server.address().port;
-    if (host !== `${HOST}:${port}` && host !== `localhost:${port}`) return send(res, 403, 'text/plain; charset=utf-8', '허용되지 않은 주소입니다.');
+    if (!allowedHost(host, port)) return send(res, 403, 'text/plain; charset=utf-8', '허용되지 않은 주소입니다.');
     const url = new URL(req.url, `http://${HOST}:${port}`);
 
     if (req.method === 'GET' && FILES[url.pathname]) {
@@ -879,6 +893,7 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log(`아침 버스 안내: http://${HOST}:${PORT} (끄려면 Ctrl+C)`);
+    if (deps.phone) console.log('휴대폰에서 열기 켜짐: trycloudflare.com 터널 주소로 온 요청도 받습니다. 터널은 꼭 --allowed-mail 옵션과 함께 켜세요.');
   });
 }
 

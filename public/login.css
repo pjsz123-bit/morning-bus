@@ -1,0 +1,11 @@
+/* 번호 입력 화면. 큰 입력 칸 하나와 버튼 하나. */
+html { background: #f1f3f6; font-size: clamp(16px, 12px + 0.55vw, 22px); }
+body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR", "Malgun Gothic", system-ui, sans-serif; color: #13161b; -webkit-text-size-adjust: 100%; }
+.gate { box-sizing: border-box; max-width: 26rem; min-height: 100vh; min-height: 100dvh; margin: 0 auto; padding: 18vh max(1.25rem, env(safe-area-inset-right)) 2rem max(1.25rem, env(safe-area-inset-left)); display: flex; flex-direction: column; gap: 0.875rem; }
+.gate h1 { margin: 0 0 0.5rem; font-size: 1.125rem; font-weight: 700; color: #5a6270; }
+.gate label { font-size: 1.125rem; font-weight: 700; }
+.gate input { box-sizing: border-box; width: 100%; min-height: 4.5rem; padding: 0 1rem; border: 2px solid #d5dae2; border-radius: 1rem; background: #fff; color: inherit; font: inherit; font-size: 2.25rem; font-weight: 800; letter-spacing: 0.2em; text-align: center; font-variant-numeric: tabular-nums; }
+.gate button { min-height: 3.75rem; border: 0; border-radius: 1rem; background: #1a56c4; color: #fff; font: inherit; font-size: 1.125rem; font-weight: 800; cursor: pointer; }
+.gate button:disabled { opacity: .55; }
+.gate input:focus-visible, .gate button:focus-visible { outline: 3px solid #1a56c4; outline-offset: 2px; }
+.gate p { margin: 0; padding: 0.875rem 1rem; border-radius: 0.875rem; background: #fdecec; color: #8f1d1d; font-size: 1rem; font-weight: 600; line-height: 1.5; }

@@ -227,13 +227,14 @@ async function request(url, body) {
 }
 
 // 요청이 왜 실패했는지 화면에 한 줄로 남긴다(원인을 찾는 용도). 주소는 적지 않는다.
-// 로그인이 풀린 경우(다시 로그인)와 서버가 꺼진 경우를 구분한다. 가르는 일은 net.js 가 한다.
+// 접속 번호를 다시 넣어야 하는 경우와 서버가 꺼진 경우를 구분한다. 가르는 일은 net.js 가 한다.
 let lastFail = null; // { kind: 'login' | 'server', why }
 function fail(failure) {
   lastFail = failure;
-  if (failure.kind === 'login') { // 로그인이 풀렸으면 혼자서 계속 다시 부르지 않는다. 새로 고침을 누를 때까지 기다린다.
+  if (failure.kind === 'login') { // 번호를 다시 넣어야 하면 혼자서 계속 다시 부르지 않는다.
     clearInterval(timer);
     clearTimeout(pollTimer);
+    if (failure.go) window.location.replace('/'); // 401: 번호 입력 화면으로 보낸다 (쿠키가 없으면 서버가 어느 주소에서든 번호 입력 화면을 준다)
   }
   return new Error(failure.why);
 }
@@ -838,7 +839,7 @@ $('btn-approve').addEventListener('click', () => decide('approved'));
 $('btn-reject').addEventListener('click', () => decide('rejected'));
 $('btn-save-home').addEventListener('click', saveHome);
 $('btn-retry').addEventListener('click', retry);
-$('btn-reload').addEventListener('click', () => window.location.reload()); // 로그인 화면을 다시 거친다
+$('btn-reload').addEventListener('click', () => window.location.reload()); // 번호 입력 화면을 다시 거친다
 $('search-form').addEventListener('submit', (event) => {
   event.preventDefault(); // 글자를 칠 때가 아니라 "검색"이나 엔터를 눌렀을 때만 찾는다
   search();

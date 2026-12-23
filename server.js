@@ -6,6 +6,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const gateLib = require('./lib/gate');
 const plan = require('./lib/plan');
 const live = require('./lib/live');
 const agent = require('./lib/agent');
@@ -106,15 +107,31 @@ const deps = {
   now: () => Date.now(),
   // 휴대폰에서 열기: PHONE=1 로 켰을 때만 Cloudflare quick tunnel 주소로 온 요청을 받는다. 평소에는 내 컴퓨터 주소만 받는다.
   phone: process.env.PHONE === '1',
+  // 터널로 온 요청을 잠그는 접속 번호. 서버를 켤 때마다 새로 만들고 메모리에만 둔다.
+  gate: gateLib.create({ now: () => deps.now() }),
   phoneLog: (line) => console.log(line),
 };
 
-// quick tunnel 의 주소는 켤 때마다 바뀌는 "이름.trycloudflare.com" 이다. 누가 들어올 수 있는지는 터널의 --allowed-mail 이 정한다(이 서버는 확인하지 못한다).
+// quick tunnel 의 주소는 켤 때마다 바뀌는 "이름.trycloudflare.com" 이다. 터널로 온 요청은 접속 번호를 통과한 쿠키가 있어야 한다(lib/gate.js).
 const TUNNEL_HOST = /^[a-z0-9-]+\.trycloudflare\.com$/;
 function allowedHost(host, port) {
   if (host === `${HOST}:${port}` || host === `localhost:${port}`) return true;
   return deps.phone === true && TUNNEL_HOST.test(host);
 }
+// 터널을 거쳐 온 요청인지. 주소가 내 컴퓨터여도 터널 프로그램이 붙이는 머리글이 있으면 터널로 온 것으로 본다(주소를 꾸며 잠금을 피하지 못하게).
+const TUNNEL_HEADERS = ['cf-ray', 'cf-connecting-ip', 'cdn-loop', 'x-forwarded-for'];
+function viaTunnel(req, host, port) {
+  if (deps.phone !== true) return false; // 평소에는 터널 주소를 아예 받지 않는다
+  const local = host === `${HOST}:${port}` || host === `localhost:${port}`;
+  return !local || TUNNEL_HEADERS.some((h) => req.headers[h] !== undefined);
+}
+// 번호 없이 받을 수 있는 것: 번호 입력 화면의 파일과 홈 화면 아이콘(휴대폰이 쿠키 없이 내려받을 수 있다. 개인정보가 없다).
+const OPEN_FILES = {
+  '/login.css': ['login.css', 'text/css; charset=utf-8'],
+  '/login.js': ['login.js', 'text/javascript; charset=utf-8'],
+  ...Object.fromEntries(['icon-192.png', 'icon-512.png', 'apple-touch-icon.png'].map((name) => [`/icons/${name}`, [`icons/${name}`, 'image/png']])),
+};
+const LOGIN_PAGE = ['login.html', 'text/html; charset=utf-8'];
 
 function readJson(file) {
   try {
@@ -770,8 +787,9 @@ function saveWalkTime(body) {
   return { ok: true };
 }
 
-function send(res, status, type, body) {
+function send(res, status, type, body, extra = {}) {
   res.writeHead(status, {
+    ...extra,
     'Content-Type': type,
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -779,7 +797,7 @@ function send(res, status, type, body) {
   });
   res.end(body);
 }
-const sendJson = (res, status, data) => send(res, status, 'application/json; charset=utf-8', JSON.stringify(data));
+const sendJson = (res, status, data, extra) => send(res, status, 'application/json; charset=utf-8', JSON.stringify(data), extra);
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -801,7 +819,7 @@ function readBody(req) {
 }
 
 // 휴대폰에서 열기를 확인하는 기록 (PHONE=1 일 때만, 터미널에만 적는다).
-// 요청이 여기까지 왔는지와 답한 번호를 본다. 터널 주소, 이메일, 쿠키 값, 검색어, 좌표는 적지 않는다(있는지 없는지만).
+// 요청이 여기까지 왔는지와 답한 번호를 본다. 터널 주소, 접속 번호, 쿠키 값, 검색어, 좌표는 적지 않는다(있는지 없는지만).
 function phoneLog(req, res, started) {
   const host = String(req.headers.host || '').toLowerCase();
   const port = server.address().port;
@@ -811,10 +829,9 @@ function phoneLog(req, res, started) {
   const origin = req.headers.origin;
   const facts = [
     from,
-    cookie ? `쿠키 있음${/(^|;\s*)CF_Authorization=/.test(cookie) ? '(Cloudflare 로그인 쿠키 있음)' : '(Cloudflare 로그인 쿠키 없음)'}` : '쿠키 없음',
+    !viaTunnel(req, host, port) ? '접속 번호 필요 없음' : deps.gate.passed(cookie) ? '접속 번호 통과함' : '접속 번호 통과 안 함',
     origin === undefined ? 'Origin 없음' : origin === `https://${host}` || origin === `http://${host}` ? 'Origin 같은 주소' : 'Origin 다른 주소',
     req.headers['cf-ray'] ? 'Cloudflare 거침' : 'Cloudflare 안 거침',
-    Object.keys(req.headers).some((h) => h.startsWith('cf-access-')) ? '로그인 확인 머리글 있음' : '로그인 확인 머리글 없음',
   ];
   const time = new Date(deps.now() + 9 * 3600 * 1000).toISOString().slice(11, 19);
   const pathOnly = String(req.url || '').split('?')[0].slice(0, 60);
@@ -834,8 +851,26 @@ const server = http.createServer(async (req, res) => {
     if (!allowedHost(host, port)) return send(res, 403, 'text/plain; charset=utf-8', '허용되지 않은 주소입니다.');
     const url = new URL(req.url, `http://${HOST}:${port}`);
 
-    if (req.method === 'GET' && FILES[url.pathname]) {
-      const [name, type] = FILES[url.pathname];
+    // 터널로 온 요청은 접속 번호를 통과한 쿠키가 있어야 한다. 없으면 번호 입력 화면만 보여 주고, /api 는 401 로 답한다.
+    if (viaTunnel(req, host, port) && !deps.gate.passed(req.headers.cookie)) {
+      if (req.method === 'POST' && url.pathname === '/api/login') {
+        if (!String(req.headers['content-type'] || '').startsWith('application/json')) return sendJson(res, 415, { ok: false });
+        const tried = deps.gate.enter((await readBody(req)).code);
+        if (tried.ok) return sendJson(res, 200, { ok: true }, { 'Set-Cookie': deps.gate.setCookie(tried.token) });
+        if (tried.locked) return sendJson(res, 429, { ok: false, text: `번호를 여러 번 틀려서 잠겼습니다. ${tried.waitMin}분 뒤에 다시 해 주세요.` });
+        return sendJson(res, 401, { ok: false, text: `번호가 맞지 않습니다. ${tried.left}번 더 틀리면 10분 동안 잠깁니다.` });
+      }
+      if (req.method === 'GET' && OPEN_FILES[url.pathname]) {
+        const [name, type] = OPEN_FILES[url.pathname];
+        return send(res, 200, type, fs.readFileSync(path.join(PUBLIC_DIR, name)));
+      }
+      if (url.pathname.startsWith('/api/')) return sendJson(res, 401, { ok: false, login: true, message: { kind: 'error', text: '접속 번호가 필요합니다.' } });
+      return send(res, 401, LOGIN_PAGE[1], fs.readFileSync(path.join(PUBLIC_DIR, LOGIN_PAGE[0])));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/login') return sendJson(res, 200, { ok: true }); // 이미 통과했거나 번호가 필요 없는 주소
+
+    if (req.method === 'GET' && (FILES[url.pathname] || OPEN_FILES[url.pathname])) {
+      const [name, type] = FILES[url.pathname] || OPEN_FILES[url.pathname];
       return send(res, 200, type, fs.readFileSync(path.join(PUBLIC_DIR, name)));
     }
     if (req.method === 'GET' && url.pathname === '/api/state') {
@@ -921,7 +956,12 @@ const server = http.createServer(async (req, res) => {
 if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log(`아침 버스 안내: http://${HOST}:${PORT} (끄려면 Ctrl+C)`);
-    if (deps.phone) console.log('휴대폰에서 열기 켜짐: trycloudflare.com 터널 주소로 온 요청도 받습니다. 터널은 꼭 --allowed-mail 옵션과 함께 켜세요.');
+    if (deps.phone) {
+      console.log('휴대폰에서 열기 켜짐: trycloudflare.com 터널 주소로 온 요청도 받습니다.');
+      console.log(`접속 번호: ${deps.gate.code}  (휴대폰에서 처음 열 때 넣습니다. 서버를 다시 켜면 바뀝니다. 다른 사람에게 알려 주지 마세요)`);
+      console.log(`터널 켜기(다른 터미널 창): cloudflared tunnel --url http://${HOST}:${PORT}`);
+      console.log('쓰지 않을 때는 터널을 끄세요(Ctrl+C).');
+    }
   });
 }
 

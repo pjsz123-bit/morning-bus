@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <title>길 안내 · 접속 번호</title>
+  <meta name="theme-color" content="#f1f3f6">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/login.css">
+</head>
+<body>
+  <!-- 휴대폰에서 터널 주소로 열었을 때의 번호 입력 화면. 할 일은 하나: 맥의 터미널에 나온 번호 넣기. -->
+  <form id="gate" class="gate" autocomplete="off">
+    <h1>길 안내</h1>
+    <label for="code">맥의 터미널에 나온 접속 번호 8자리</label>
+    <input id="code" name="code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="8" autocomplete="one-time-code" enterkeyhint="go" required autofocus>
+    <button type="submit" id="btn-enter">들어가기</button>
+    <p id="gate-message" role="status" hidden></p>
+  </form>
+  <script src="/login.js"></script>
+</body>
+</html>
